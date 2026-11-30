@@ -16,12 +16,20 @@ def aishell_rows(client):
             response = client.get(VIEWER + '/splits', params={'dataset': dataset})
             splits = response.raise_for_status().json()['splits']
             split = next(item for item in splits if item['split'] == 'test')
-            response = client.get(VIEWER + '/first-rows', params=split)
-            rows = response.raise_for_status().json()['rows']
-            if rows:
-                return dataset, split['config'], rows[:32]
-        except (httpx.HTTPError, KeyError, StopIteration, TypeError, ValueError):
+        except (httpx.HTTPError, KeyError, StopIteration, TypeError, ValueError) as error:
+            reason = error.response.status_code if isinstance(error, httpx.HTTPStatusError) else type(error).__name__
+            print(f'::notice title=AISHELL splits::{dataset} {reason}')
             continue
+        selected = {'dataset': dataset, 'config': split['config'], 'split': 'test'}
+        for path, params in (('/rows', {**selected, 'offset': 0, 'length': 32}), ('/first-rows', selected)):
+            try:
+                response = client.get(VIEWER + path, params=params)
+                rows = response.raise_for_status().json()['rows']
+                if rows:
+                    return dataset, split['config'], rows[:32]
+            except (httpx.HTTPError, KeyError, TypeError, ValueError) as error:
+                reason = error.response.status_code if isinstance(error, httpx.HTTPStatusError) else type(error).__name__
+                print(f'::notice title=AISHELL rows::{dataset} {path} {reason}')
     return None, None, []
 
 
@@ -63,7 +71,9 @@ def prepare(directory, fallback):
                 subprocess.run(['ffmpeg', '-nostdin', '-hide_banner', '-loglevel', 'error', '-i', str(source),
                                 '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', str(target)],
                                check=True, timeout=15, stderr=subprocess.DEVNULL)
-            except (httpx.HTTPError, subprocess.SubprocessError, ValueError, KeyError, OSError):
+            except (httpx.HTTPError, subprocess.SubprocessError, ValueError, KeyError, OSError) as error:
+                reason = error.response.status_code if isinstance(error, httpx.HTTPStatusError) else type(error).__name__
+                print(f'::notice title=AISHELL audio::{dataset}, row {index}, {reason}')
                 break
             finally:
                 source.unlink(missing_ok=True)
