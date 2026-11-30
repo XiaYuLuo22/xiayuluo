@@ -2,16 +2,42 @@
 import argparse
 import json
 from pathlib import Path
+import re
 import subprocess
 
 import httpx
 
 
 VIEWER = 'https://datasets-server.huggingface.co'
+CATALOG = 'https://huggingface.co'
+AISHELL_MIRRORS = ('openslr/aishell', 'csukuangfj/aishell')
+
+
+def public_aishell_mirrors(client):
+    yield from AISHELL_MIRRORS
+    try:
+        listing = client.get(CATALOG + '/api/datasets', params={'search': 'aishell', 'limit': 40})
+        mirrors = listing.raise_for_status().json()
+    except (httpx.HTTPError, ValueError) as error:
+        reason = error.response.status_code if isinstance(error, httpx.HTTPStatusError) else type(error).__name__
+        print(f'::notice title=AISHELL catalog::{reason}')
+        return
+    for mirror in mirrors:
+        dataset = mirror.get('id', '')
+        if (dataset in AISHELL_MIRRORS or mirror.get('private') or mirror.get('gated')
+                or 'license:apache-2.0' not in mirror.get('tags', [])
+                or not re.fullmatch(r'[\w.-]+/aishell(?:[-_]?1)?', dataset, flags=re.IGNORECASE)):
+            continue
+        try:
+            card = client.get(f'{CATALOG}/datasets/{dataset}/raw/main/README.md').raise_for_status().text.casefold()
+        except httpx.HTTPError:
+            continue
+        if 'openslr.org/33' in card or 'openslr.org/resources/33' in card:
+            yield dataset
 
 
 def aishell_rows(client):
-    for dataset in ('openslr/aishell', 'csukuangfj/aishell'):
+    for dataset in public_aishell_mirrors(client):
         try:
             response = client.get(VIEWER + '/splits', params={'dataset': dataset})
             splits = response.raise_for_status().json()['splits']
