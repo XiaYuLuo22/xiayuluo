@@ -150,6 +150,8 @@ class _SystemDriver:
 
 
 class NativeSpeech:
+    BACKGROUND_SOURCES = {'proactive', 'autonomy', 'greeting'}
+
     def __init__(self, data_dir, *, platform=None, driver_factory=None):
         self.path = Path(data_dir) / 'speech.json'
         self.platform = platform or sys.platform
@@ -169,6 +171,7 @@ class NativeSpeech:
         self.closing = False
         self.thread = None
         self.activity_callback = None
+        self.background_blocked = False
         self.truncated = False
         self.ready = Event()
         self._load()
@@ -252,6 +255,13 @@ class NativeSpeech:
         with self.lock:
             self.activity_callback = callback
 
+    def block_background(self, blocked):
+        with self.condition:
+            self.background_blocked = blocked
+            if blocked:
+                for source in self.BACKGROUND_SOURCES:
+                    self._cancel_locked(source)
+
     def configure(self, enabled, voice_id=None, rate=None, volume=None):
         if type(enabled) is not bool:
             raise ValueError('朗读开关必须是布尔值。')
@@ -288,6 +298,8 @@ class NativeSpeech:
         with self.condition:
             if expected_generation is not None and (type(expected_generation) is not int or expected_generation != self.generation):
                 raise ValueError('朗读状态已改变，旧回复不会继续播放。')
+            if self.background_blocked and source in self.BACKGROUND_SOURCES:
+                raise ValueError('麦克风开启时，后台提示仅显示文字。')
             if not self.enabled or self.closing:
                 raise ValueError('回复朗读已关闭。')
             if not self.available:

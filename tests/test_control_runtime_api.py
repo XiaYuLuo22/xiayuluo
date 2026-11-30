@@ -90,7 +90,7 @@ def test_phone_cannot_authorize_or_inject_control_goals(client_factory, path, bo
 
 
 def test_visual_test_has_preparation_window_and_mouse_off_stops_it(client_factory, tmp_path):
-    client, _ = client_factory(settings=Settings(api_key='fixture', data_dir=str(tmp_path), desktop_enabled=True))
+    client, _ = client_factory(settings=Settings(api_key='fixture', chat_provider='api', data_dir=str(tmp_path), desktop_enabled=True))
     source = native(client, visual=True)
     result = client.post('/api/visual-loop/start', json={'goal': '只观察当前目标窗口', 'frequency_hz': 20})
     assert result.status_code == 200, result.text
@@ -102,7 +102,7 @@ def test_visual_test_has_preparation_window_and_mouse_off_stops_it(client_factor
 
 
 def test_stop_invalidates_start_while_prior_background_cleanup_is_pending(client_factory, tmp_path, monkeypatch):
-    client, _ = client_factory(settings=Settings(api_key='fixture', data_dir=str(tmp_path), desktop_enabled=True))
+    client, _ = client_factory(settings=Settings(api_key='fixture', chat_provider='api', data_dir=str(tmp_path), desktop_enabled=True))
     source = native(client, visual=True)
     entered, release = Event(), Event()
     async def cleanup():

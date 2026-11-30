@@ -33,7 +33,7 @@ def client_factory(tmp_path):
             records.append(json.loads(request.content))
             return httpx.Response(200, text=stream or model_stream({"content": "你好"}, {"content": "，一起开始吧。"}),
                                   headers={"Content-Type": "text/event-stream"})
-        settings = settings or Settings(api_key="test-only-key", data_dir=str(tmp_path))
+        settings = settings or Settings(api_key="test-only-key", chat_provider="api", data_dir=str(tmp_path))
         # Existing confirmation tests explicitly exercise manual mode; automatic
         # coverage opts in below, separately asserting the production default.
         settings = replace(settings, approval_mode=approval_mode)

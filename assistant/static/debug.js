@@ -99,36 +99,42 @@ window.DebugConsole = (() => {
     $('#metric-state').dataset.state = run.state;
     $('#metric-first').textContent = duration(run.first);
     $('#metric-duration').textContent = duration(run.elapsed ?? performance.now() - run.started);
+    $('#metric-tool').textContent = duration(run.tool);
     $('#metric-events').textContent = String(run.events);
     $('#metric-output').textContent = String(run.chars);
   }
-  function begin(path) {
+  function begin(path, started = performance.now()) {
     clearInterval(timer);
-    run = { state: 'running', started: performance.now(), first: null, elapsed: null, events: 0, chars: 0, action: false };
+    run = { state: 'running', started, first: null, done: null, elapsed: null, tool: null, events: 0, chars: 0, action: false };
     $('#route-label').textContent = `POST ${path}`;
     renderMetrics(); timer = setInterval(renderMetrics, 100);
   }
-  function stream(event) {
+  function stream(event, readable) {
     if (run) {
       run.events++;
       if (event.type === 'text') {
-        if (run.first === null && event.text) run.first = performance.now() - run.started;
+        if (run.first === null && readable) run.first = performance.now() - run.started;
         run.chars += [...(event.text || '')].length;
       }
       if (event.type === 'action') run.action = true;
+      if (event.type === 'done') run.done = performance.now() - run.started;
+      if (event.timing?.stage === 'tool' && Number.isFinite(event.timing.elapsed_ms)) {
+        run.tool = (run.tool || 0) + event.timing.elapsed_ms;
+      }
       renderMetrics();
     }
     const summaries = { text: `text · +${[...(event.text || '')].length} chars`,
       memory: `memory · ${event.items?.length || 0} retrieved`, action: `action · ${event.action?.title || 'tool'} pending`,
       status: `status · ${safeString(event.message || '')}`, done: 'done · stream completed', error: `error · ${safeString(event.message || '')}` };
-    record(event.type === 'error' ? 'error' : 'sse', summaries[event.type] || event.type, event);
+    record(event.type === 'error' ? 'error' : 'sse', summaries[event.type] || event.type, event,
+      Number.isFinite(event.timing?.elapsed_ms) ? event.timing.elapsed_ms : undefined);
     if (event.type === 'memory') retrieval(event.items || []);
   }
   function end(outcome) {
     clearInterval(timer); timer = null;
     if (run) {
       run.state = outcome === 'completed' && run.action ? 'waiting' : outcome;
-      run.elapsed = performance.now() - run.started;
+      run.elapsed = outcome === 'completed' && run.done !== null ? run.done : performance.now() - run.started;
       renderMetrics();
     }
   }
@@ -139,6 +145,7 @@ window.DebugConsole = (() => {
     clearInterval(timer); timer = null; run = null;
     $('#metric-state').textContent = 'IDLE'; $('#metric-state').dataset.state = 'idle';
     $('#metric-first').textContent = '—'; $('#metric-duration').textContent = '—';
+    $('#metric-tool').textContent = '—';
     $('#metric-events').textContent = '0'; $('#metric-output').textContent = '0';
     $('#route-label').textContent = 'POST /api/chat';
     $('#retrieval-details').replaceChildren(node('p', 'section-note', '尚未收到当前会话的记忆检索事件。'));

@@ -37,7 +37,7 @@ from .mobile_gateway import MobileAccess
 from .model import SYSTEM_PROMPT, chat_events
 from .mouse import MouseControl, MousePlanner, MouseTool
 from .proactive import ProactiveAssistant
-from .tools import CodexChat, PendingActions, build_registry
+from .tools import CodexChat, CodexFailure, PendingActions, build_registry
 
 
 class Payload(BaseModel):
@@ -77,6 +77,14 @@ class UpdateRequest(Payload):
 
 class VoiceRequest(Payload):
     confirm: bool = False
+
+
+class DesktopVoiceRequest(VoiceRequest):
+    diagnostic: bool = Field(default=False, strict=True)
+
+
+class VoiceInputRequest(Payload):
+    device: str | None = Field(pattern='^[a-f0-9]{24}$')
 
 
 class VoiceTokenRequest(Payload):
@@ -252,7 +260,7 @@ def create_app(settings=None, *, memory=None, transport=None):
 
     def observation_provider():
         preference = app.state.observation_provider
-        return ("api" if settings.api_key else "codex") if preference == "auto" else preference
+        return settings.chat_source(preference)
 
     async def speak_proactive(notice):
         with proactive.lock:
@@ -457,9 +465,7 @@ def create_app(settings=None, *, memory=None, transport=None):
             proactive.offer_conversation(memory.messages(body.session_id)[-6:])
 
     def status(session_id=None):
-        provider = settings.chat_provider
-        if provider == "auto":
-            provider = "api" if settings.api_key else "codex"
+        provider = settings.chat_source()
         dialogue_ready, dialogue_reason = dialogue.available()
         endpoint = urlsplit(settings.api_base)
         public_endpoint = urlunsplit((endpoint.scheme, endpoint.netloc.rsplit("@", 1)[-1], endpoint.path, "", ""))
@@ -471,7 +477,8 @@ def create_app(settings=None, *, memory=None, transport=None):
                           "name": settings.model if provider == "api" else "Codex · ChatGPT 登录",
                           "endpoint": public_endpoint if provider == "api" else "本机官方 CLI",
                           "provider": provider, "preference": settings.chat_provider,
-                          "api_configured": bool(settings.api_key), "api_name": settings.model, "codex_chat_available": dialogue_ready,
+                          "api_configured": bool(settings.api_key), "api_name": settings.model,
+                          "api_host": endpoint.hostname, "codex_chat_available": dialogue_ready,
                           "codex_connection": dialogue.connection_status(),
                           "reason": dialogue_reason if provider == "codex" else "配置存在不等于连接已通过。",
                           "confirmation_required": provider == "codex" and not automation.automatic},
@@ -495,7 +502,7 @@ def create_app(settings=None, *, memory=None, transport=None):
                 "reason": "请使用 Windows 桌面 App 开启本机语音，网页/云端不监听。", "message": "语音未开启。"}
 
     @app.post("/api/voice/start", dependencies=auth)
-    async def start_voice(body: VoiceRequest):
+    async def start_voice(body: DesktopVoiceRequest):
         if not body.confirm:
             raise HTTPException(400, "请先确认开启麦克风后，完整识别文字将直接发送用于只读问答，无需唤醒词。")
         if app.state.updating:
@@ -503,9 +510,27 @@ def create_app(settings=None, *, memory=None, transport=None):
         if not app.state.voice:
             raise HTTPException(409, "仅 Windows 桌面 App 支持本机语音。")
         try:
-            return app.state.voice.start()
+            return app.state.voice.start(diagnostic=body.diagnostic)
         except ValueError as error:
             raise HTTPException(409, str(error)) from error
+
+    @app.get('/api/voice/input', dependencies=auth)
+    def voice_inputs():
+        if not app.state.voice:
+            raise HTTPException(409, '仅 Windows 桌面 App 支持选择麦克风。')
+        try:
+            return app.state.voice.inputs()
+        except (ImportError, ValueError) as error:
+            raise HTTPException(409, str(error) if isinstance(error, ValueError) else '麦克风诊断依赖不可用。') from error
+
+    @app.post('/api/voice/input', dependencies=auth)
+    def select_voice_input(body: VoiceInputRequest):
+        if not app.state.voice or app.state.updating:
+            raise HTTPException(409, '当前不能更换麦克风。')
+        try:
+            return app.state.voice.select_input(body.device)
+        except (ImportError, ValueError) as error:
+            raise HTTPException(409, str(error) if isinstance(error, ValueError) else '麦克风诊断依赖不可用。') from error
 
     @app.post("/api/voice/stop", dependencies=auth)
     async def stop_voice():
@@ -1187,16 +1212,24 @@ def create_app(settings=None, *, memory=None, transport=None):
             raise asyncio.CancelledError
         plugin = registry.plugins[item["tool"]]
         arguments = registry.validate(item["tool"], item["arguments"])
-        if item["tool"] in {"codex_task", "codex_chat"}:
-            engine = dialogue if item["tool"] == "codex_chat" else codex
-            async with aclosing(engine.events(arguments.prompt)) as stream:
-                async for event in stream:
-                    if await request.is_disconnected():
-                        raise asyncio.CancelledError
-                    yield event
-        else:
-            result = await plugin.execute(arguments)
-            yield {"type": "text", "text": result["message"]}
+        started = time.monotonic()
+        try:
+            if item["tool"] in {"codex_task", "codex_chat"}:
+                engine = dialogue if item["tool"] == "codex_chat" else codex
+                async with aclosing(engine.events(arguments.prompt)) as stream:
+                    async for event in stream:
+                        if await request.is_disconnected():
+                            raise asyncio.CancelledError
+                        yield event
+            else:
+                result = await plugin.execute(arguments)
+                yield {"type": "text", "text": result["message"]}
+        except Exception:
+            yield {"type": "status", "message": "执行失败：" + item['title'], "timing": {
+                "stage": "tool", "name": item['tool'], "outcome": "failed", "elapsed_ms": round((time.monotonic() - started) * 1000)}}
+            raise
+        yield {"type": "status", "message": "已完成：" + item['title'], "timing": {
+            "stage": "tool", "name": item['tool'], "outcome": "completed", "elapsed_ms": round((time.monotonic() - started) * 1000)}}
 
     async def automatic_events(action, request):
         # Consume exactly once, before execution. Never retry or replay a failed tool.
@@ -1232,6 +1265,8 @@ def create_app(settings=None, *, memory=None, transport=None):
                 success = True
                 memory.append(session_id, "assistant", f"[工具结果 · {item['title']}] " + ("".join(parts) or "任务已完成。"))
                 yield sse({"type": "done"})
+            except CodexFailure as error:
+                yield sse({"type": "error", "code": error.code, "message": str(error)})
             except ValueError as error:
                 yield sse({"type": "error", "message": str(error)})
             except asyncio.CancelledError:
@@ -1274,11 +1309,7 @@ def create_app(settings=None, *, memory=None, transport=None):
                 raise HTTPException(403, "语音授权失效或不属于此设备/会话，请重新开启语音。")
             if body.mode != "chat" or body.screenshot_id or body.provider not in {None, "auto", "codex"}:
                 raise HTTPException(403, "语音授权仅限 Codex 只读问答，不能执行编程、截图或调用付费 API。")
-        provider = body.provider or settings.chat_provider
-        if voice_authorized:
-            provider = "codex"
-        if provider == "auto":
-            provider = "api" if settings.api_key else "codex"
+        provider = 'codex' if voice_authorized else settings.chat_source(body.provider)
         if body.mode == "chat" and provider == "api" and not settings.api_key:
             raise HTTPException(409, "API 模式需要 OPENAI_API_KEY；也可选择 Codex 登录问答，无需此密钥。")
         if body.mode == "chat" and provider == "codex":
@@ -1456,6 +1487,8 @@ def create_app(settings=None, *, memory=None, transport=None):
                 memory.append(body.session_id, "assistant", "".join(parts))
                 offer_conversation(body, owner)
                 yield sse({"type": "done", "memory": memory.stats(body.session_id)})
+            except CodexFailure as error:
+                yield sse({"type": "error", "code": error.code, "message": str(error)})
             except ValueError as error:
                 yield sse({"type": "error", "message": str(error)})
             except asyncio.CancelledError:

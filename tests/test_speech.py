@@ -136,6 +136,23 @@ def test_microphone_stop_only_cancels_voice_not_chat_reply(tmp_path):
         speaker.close()
 
 
+def test_live_microphone_cancels_background_speech_and_keeps_explicit_reply(tmp_path):
+    speaker, driver = speech(tmp_path, blocking=True)
+    try:
+        background = speaker.say('之前的主动提示', source='proactive')
+        assert driver.started.get(timeout=1) == '之前的主动提示'
+        speaker.block_background(True)
+        assert background.done.wait(2) and background.cancelled
+        for source in ('proactive', 'autonomy', 'greeting'):
+            with pytest.raises(ValueError, match='仅显示文字'):
+                speaker.say('延迟来的主动提示', source=source)
+        reply = speaker.say('明确发出的语音回复', source='voice')
+        assert driver.started.get(timeout=1) == '明确发出的语音回复'
+        assert not reply.cancelled
+    finally:
+        speaker.close()
+
+
 def test_missing_or_failed_system_voice_reports_reason_without_affecting_text(tmp_path):
     speaker, _ = speech(tmp_path, chinese=False)
     try:

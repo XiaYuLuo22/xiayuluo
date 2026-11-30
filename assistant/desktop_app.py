@@ -147,7 +147,7 @@ class LocalService:
                             bootstrap = client.get(self.url + "/api/bootstrap").json()
                             self.app.state.speech = NativeSpeech(self.speech_data_dir)
                             self.app.state.voice = DesktopVoice(self.url, bootstrap["token"], autostart=self.voice_autostart,
-                                                                speech=self.app.state.speech)
+                                                                speech=self.app.state.speech, data_dir=self.speech_data_dir)
                             return self
                     except httpx.HTTPError:
                         pass

@@ -75,8 +75,9 @@ def test_explicit_codex_does_not_use_configured_api(client_factory, tmp_path):
     assert 'do-not-use-this-test-key' not in json.dumps(status)
 
 
-def test_configured_codex_default_never_auto_uses_api(client_factory, tmp_path):
-    client, records = client_factory(settings=Settings(api_key='not-for-default-chat', chat_provider='codex', data_dir=str(tmp_path)))
+@pytest.mark.parametrize('preference', ['auto', 'codex'])
+def test_codex_default_never_auto_uses_api(client_factory, tmp_path, preference):
+    client, records = client_factory(settings=Settings(api_key='not-for-default-chat', chat_provider=preference, data_dir=str(tmp_path)))
     client.app.state.codex_chat.command_prefix = lambda: ['fixture-only-no-execution']
     session = client.post('/api/sessions').json()['id']
     assert proposal(client, session)['tool'] == 'codex_chat'
@@ -134,7 +135,8 @@ async def test_dialogue_process_cancel_removes_temporary_workspace(tmp_path):
     engine.execution_command = capture
     prompt = 'conversation\n' + json.dumps([{'role': 'user', 'content': 'slow'}])
     async with aclosing(engine.events(prompt)) as stream:
-        assert (await asyncio.wait_for(anext(stream), 5))['type'] == 'status'
+        assert (await asyncio.wait_for(anext(stream), 5))['timing']['stage'] == 'codex_login'
+        assert (await asyncio.wait_for(anext(stream), 5))['timing']['stage'] == 'codex_turn_started'
         assert directories[0].is_dir()
         assert list(directories[0].iterdir()) == []
     assert not directories[0].exists()
@@ -155,11 +157,22 @@ def test_api_key_login_is_rejected_without_leaking_status_output(client_factory,
     engine.command_prefix = lambda: [sys.executable, str(Path(__file__).parent / 'fake_codex.py'), '--fixture-api-login']
     action = proposal(client, session)
     result = client.post(f"/api/actions/{action['id']}/approve")
-    assert events(result)[-1]['type'] == 'error'
-    assert '只接受 ChatGPT 登录' in result.text
+    assert events(result)[-1]['code'] == 'not_logged_in'
+    assert '需要 ChatGPT 登录' in result.text
     assert 'REDACTED_TEST_KEY' not in result.text
     assert 'chat fixture:' not in result.text
     assert not records
+
+
+@pytest.mark.parametrize(('prompt', 'code'), [('fail', 'failed'), ('fixture-quota', 'quota'), ('fixture-timeout', 'timeout')])
+def test_official_cli_failures_report_safe_distinct_codes(client_factory, tmp_path, prompt, code):
+    client, _, session, api = setup_chat(client_factory, tmp_path)
+    action = proposal(client, session, prompt)
+    response = client.post(f"/api/actions/{action['id']}/approve")
+    packets = events(response)
+    assert packets[-1]['code'] == code
+    assert any(packet.get('timing', {}).get('outcome') == 'failed' for packet in packets)
+    assert 'PRIVATE_DIAGNOSTIC' not in response.text and not api
 
 
 def test_settings_provider_validation(monkeypatch, tmp_path):

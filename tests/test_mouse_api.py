@@ -118,6 +118,8 @@ def test_desktop_goal_routes_to_one_fresh_visual_plan(client_factory, message):
     assert result[-1]['type'] == 'done'
     assert len(calls) == 1 and calls[0][0] == message
     assert driver.clicks == [(30, 40, 'left')]
+    timing = next(packet['timing'] for packet in result if packet.get('timing', {}).get('stage') == 'tool')
+    assert timing['outcome'] == 'completed' and timing['name'] == 'desktop_mouse' and timing['elapsed_ms'] >= 0
     assert not records and not client.app.state.desktop.snapshots
 
 
@@ -219,7 +221,7 @@ def test_disable_cancels_inflight_plan_and_never_clicks(client_factory):
 
 
 def test_phone_cannot_enable_mouse_or_send_mouse_authorization(client_factory, tmp_path):
-    client, _ = client_factory(settings=Settings(api_key='fixture', data_dir=str(tmp_path), mobile_enabled=True))
+    client, _ = client_factory(settings=Settings(api_key='fixture', chat_provider='api', data_dir=str(tmp_path), mobile_enabled=True))
     ready_desktop(client)
     enable(client)
     headers = phone(client, pair(client)['token'])

@@ -394,21 +394,72 @@ async function backupTraining() {
 }
 $('#backup-training').addEventListener('click', () => void backupTraining());
 let voiceSession = null;
-let voiceRunning = false;
-async function refreshVoice() {
+let voiceRunning = false, voicePolling = false, voiceInputsReady = false, voiceChangingInput = false;
+
+async function refreshVoiceInputs() {
+  if (state.status?.runtime?.presentation !== 'desktop' || voiceChangingInput) return;
+  const input = $('#voice-input');
+  input.disabled = true;
   try {
-    const info = await json('/api/voice');
+    const info = await json('/api/voice/input');
+    const system = info.devices.find(device => device.default);
+    const option = (id, label, disabled = false) => {
+      const node = el('option', '', label);
+      node.value = id; node.disabled = disabled;
+      return node;
+    };
+    input.replaceChildren(option('', system ? `系统默认 · ${system.name}` : '系统默认'), ...info.devices.map(device =>
+      option(device.id, `${device.name} · ${device.host}${device.selectable ? '' : '（名称重复）'}`, !device.selectable)));
+    if (info.selected && !info.devices.some(device => device.id === info.selected && device.selectable)) {
+      input.prepend(option(info.selected, '之前选择的麦克风当前不可用', true));
+    }
+    input.value = info.selected || '';
+    $('#voice-input-status').textContent = info.warning || (info.devices.length ? '' : 'Windows 未返回任何输入设备。');
+    voiceInputsReady = true;
+  } catch (error) {
+    $('#voice-input-status').textContent = error.message;
+    voiceInputsReady = false;
+  } finally { input.disabled = !voiceInputsReady || voiceRunning; }
+}
+
+async function refreshVoice() {
+  if (voicePolling) return;
+  voicePolling = true;
+  try {
+    const response = await fetch('/api/voice', { headers: { 'X-Assistant-Token': state.token } });
+    if (!response.ok) throw new Error('voice status');
+    const info = await response.json();
     voiceRunning = !!info.running;
     $('#voice-indicator').textContent = info.running ? '🎙' : '◌';
     $('#voice-indicator').title = `${info.running ? '点击停止监听 · ' : ''}${info.message || info.reason || '语音未运行'}`;
     $('#voice-indicator').setAttribute('aria-label', `${info.running ? '停止监听' : '语音状态'}：${info.message || info.reason || '未运行'}`);
     $('#voice-status').textContent = `${info.message || ''} ${info.available ? '' : info.reason || ''}`;
     $('#voice-start').disabled = !info.available || info.running;
+    $('#voice-diagnose').disabled = !info.available || info.running;
     $('#voice-stop').disabled = !info.running;
+    $('#voice-input-controls').hidden = !info.capture;
+    $('#voice-input').disabled = !voiceInputsReady || voiceRunning || voiceChangingInput;
+    const { device, frames, level_dbfs: level, peak_dbfs: peak, partial, last_text: last } = info.capture || {};
+    $('#voice-active-input').textContent = device ? `${device.name} · ${device.host} · ${device.sample_rate} Hz / ${device.channels} 声道` : '尚未打开';
+    $('#voice-meter').value = Number.isFinite(level) ? level : -90;
+    $('#voice-level').textContent = Number.isFinite(level) ? `${level.toFixed(1)} dBFS` : '—';
+    $('#voice-frames').textContent = frames && Number.isFinite(peak) ? `${frames} 帧 · 峰值 ${peak.toFixed(1)} dBFS` : '尚未收到有效音频帧';
+    $('#voice-partial').textContent = partial || '—';
+    $('#voice-last').textContent = last || '—';
     voiceSession = info.session_id || null;
     $('#voice-session').hidden = !voiceSession;
   } catch { $('#voice-status').textContent = '无法读取语音状态，请重新打开 App。'; }
+  finally { voicePolling = false; }
 }
+$('#voice-input-refresh').addEventListener('click', () => void refreshVoiceInputs());
+$('#voice-input').addEventListener('change', guarded(async () => {
+  voiceChangingInput = true; const input = $('#voice-input'); input.disabled = true;
+  try { await post('/api/voice/input', { device: input.value || null }); }
+  finally { voiceChangingInput = false; await refreshVoiceInputs(); }
+}));
+$('#voice-diagnose').addEventListener('click', guarded(async () => {
+  await post('/api/voice/start', { confirm: true, diagnostic: true }); await refreshVoice();
+}));
 $('#voice-start').addEventListener('click', guarded(async () => {
   if (!approveLocally('开启本地麦克风语音对话，并授权本次语音会话的 Codex 只读问答？\n开启后不用先叫名字，识别到的话会发送给 Codex；旁人或电视的声音也可能被识别，请留意环境并随时停止。最小化后仍运行，可能增加耗电。只发送识别文字、近期上下文和相关记忆，不上传或保存环境录音，不使用付费 API。编程、鼠标和记忆操作不在语音授权内。停止即撤销，退出 App 即停止。')) return;
   await post('/api/voice/start', { confirm: true }); await refreshVoice();
@@ -658,7 +709,7 @@ async function openView(view) {
   if (view === 'debug') debug.refresh();
   if (view === 'tasks') await renderTasks();
   if (view === 'devices') await renderDevices();
-  if (view === 'settings') await Promise.all([refreshTrainingProtection(), refreshCloudSync(), refreshLocalControls()]);
+  if (view === 'settings') await Promise.all([refreshTrainingProtection(), refreshCloudSync(), refreshLocalControls(), refreshVoiceInputs()]);
 }
 function setBusy(busy) {
   state.busy = busy;
@@ -790,6 +841,7 @@ async function refreshStatus() {
   const ready = source === 'codex' ? status.model.codex_chat_available : status.model.api_configured;
   const connection = status.model.codex_connection;
   $('#codex-connection').textContent = connection.message;
+  $('#api-service-host').textContent = status.model.api_host === 'api.openai.com' ? 'OpenAI API' : status.model.api_host || '未配置';
   $('#model-status').textContent = ready ? (source === 'codex' ? connection.logged_in ? `Codex · ChatGPT 登录已识别，${automaticMode() ? '发送后直接调用' : '发送后确认'}` : `Codex · 已找到 CLI，${connection.phase === 'attention' ? '登录需处理' : '正在检测登录'}` : `${status.model.api_name} · API 已配置`) : (source === 'codex' ? '请安装并登录官方 Codex CLI' : 'API 待配置');
   $('#approval-mode').value = status.automation.mode;
   $('#automation-status').textContent = status.automation.warning || (automaticMode() ? '已授权默认同意：发送后直接执行，不逐次弹窗；切换设置不会重放旧请求。' : '当前逐次确认：工具请求等待你在电脑批准。');
@@ -870,9 +922,9 @@ async function newChat() {
   resetChat(); setMode('chat'); await openView('chat'); await refreshSessions(); await refreshStatus(); $('#prompt').focus();
 }
 
-async function consumeStream(path, body, target) {
+async function consumeStream(path, body, target, started = performance.now()) {
   state.controller = new AbortController(); setBusy(true);
-  debug.begin(path);
+  debug.begin(path, started);
   target.body.replaceChildren(el('span', 'thinking', '夏鱼洛正在处理'));
   let text = '', finished = false, pendingAction = false, reader;
   let speechGeneration = null;
@@ -890,8 +942,8 @@ async function consumeStream(path, body, target) {
         const data = block.split('\n').filter((line) => line.startsWith('data:')).map((line) => line.slice(5).trimStart()).join('\n');
         if (!data) continue;
         const event = JSON.parse(data);
-        debug.stream(event);
         if (event.type === 'text') { text += event.text; renderAssistant(target.body, text); scrollChat(); }
+        debug.stream(event, event.type === 'text' && Boolean(target.body.textContent.trim()));
         if (event.type === 'status') target.label.textContent = `夏鱼洛 · ${event.message}`;
         if (event.type === 'error') throw new Error(event.message);
         if (event.type === 'memory') {
@@ -922,6 +974,7 @@ async function consumeStream(path, body, target) {
   }
 }
 async function sendMessage(event) {
+  const started = performance.now();
   event.preventDefault(); if (state.busy || state.mouseChanging) return;
   const prompt = $('#prompt').value.trim(); if (!prompt) return;
   stopTypingHint();
@@ -930,7 +983,7 @@ async function sendMessage(event) {
   message('user', prompt);
   const target = message('assistant');
   await consumeStream('/api/chat', { session_id: session, message: prompt, mode: state.mode, provider: state.provider === 'auto' ? undefined : state.provider,
-    mouse_control: state.mode === 'chat' && state.mouseKnown && state.mouseControl.enabled }, target);
+    mouse_control: state.mode === 'chat' && state.mouseKnown && state.mouseControl.enabled }, target, started);
 }
 
 function actionSummary(action) {
@@ -1254,6 +1307,7 @@ guarded(async () => {
   void claimGreeting();
   void refreshVoice();
   setInterval(() => void refreshVoice(), 3000);
+  setInterval(() => { if (voiceRunning && !$('#view-settings').hidden && !document.hidden) void refreshVoice(); }, 350);
   void refreshSpeech();
   setInterval(() => void refreshSpeech(), 2000);
   await refreshStatus(); const sessions = await refreshSessions(); if (sessions.length) await loadSession(sessions[0].id, { navigate: false });

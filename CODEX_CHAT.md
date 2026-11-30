@@ -43,7 +43,7 @@ codex login
 
 重新打开夏鱼洛，在设置的「日常对话来源」选择「Codex · ChatGPT 登录」。不需要填写 OPENAI_API_KEY，也不需要 CODEX_WORKSPACE。更稳定的重启默认可在电脑 `.env` 设置 `CHAT_PROVIDER=codex`；界面选择仅是当前 WebView 偏好，私有窗口重启不保证保留。
 
-- `CHAT_PROVIDER=auto`（默认）：有 API 密钥时沿用已有 API，否则走 Codex，执行方式遵循电脑设置（默认自动）。
+- `CHAT_PROVIDER=auto`（默认）：优先走官方 Codex 的 ChatGPT 登录。单独配置了 API 密钥的用户可在设置中选择模型 API，或设为 `CHAT_PROVIDER=api`。
 - `CHAT_PROVIDER=codex`：无论是否存在 API 密钥，默认只走 Codex；失败不回退到付费 API。
 - `CHAT_PROVIDER=api`：使用单独配置的模型 API，缺少密钥仍会提示。界面明确选择可覆盖本轮来源；选“自动”遵循电脑默认配置。
 

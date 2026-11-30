@@ -200,6 +200,38 @@ async def stop_owned_process(process):
         await process.wait()
 
 
+class CodexFailure(ValueError):
+    MESSAGES = {
+        'not_logged_in': 'Codex 需要 ChatGPT 登录。请在电脑运行 codex login 并选择 ChatGPT。',
+        'quota': 'Codex 的 ChatGPT 额度不足或已达到速率限制，请查看账号额度后重试。',
+        'timeout': 'Codex 调用超时，已停止当前请求。',
+        'login_timeout': 'Codex 登录状态检查超时，请在电脑终端检查官方 CLI。',
+        'local_runtime': 'Codex 无法打开或写入本机运行目录，请检查当前用户权限后重试。',
+        'failed': 'Codex 调用失败，请检查官方 CLI 版本、网络和配置后重试。',
+    }
+
+    def __init__(self, code):
+        self.code = code
+        super().__init__(self.MESSAGES[code])
+
+
+def codex_failure(detail, stderr=b''):
+    # Only classify a bounded diagnostic. The provider's text can contain
+    # account data, local paths, or sensitive response fields.
+    signal = (json.dumps(detail, ensure_ascii=False)[:8192] + stderr.decode('utf-8', errors='replace')).casefold()
+    if any(term in signal for term in ('usage limit', 'usage_limit', 'usagelimit', 'insufficient_quota',
+                                       'rate limit', 'rate_limit', 'ratelimit', 'status 429', 'status code 429', 'quota exceeded')):
+        return CodexFailure('quota')
+    if any(term in signal for term in ('not logged in', 'login required', 'authentication required',
+                                       'unauthorized', 'status 401', 'status code 401', 'token has expired')):
+        return CodexFailure('not_logged_in')
+    if any(term in signal for term in ('timed out', 'request timeout', 'requesttimeout', 'deadline exceeded')):
+        return CodexFailure('timeout')
+    if any(term in signal for term in ('read-only file system', 'unable to open database file')):
+        return CodexFailure('local_runtime')
+    return CodexFailure('failed')
+
+
 class Codex:
     name = "codex_task"
     title = "Codex 编程"
@@ -279,6 +311,7 @@ class Codex:
                         yield event
 
     async def _events(self, prompt, workspace):
+        started = time.monotonic()
         command = self.execution_command(workspace)
         process = await asyncio.create_subprocess_exec(
             *command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
@@ -286,10 +319,14 @@ class Codex:
             **({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW}
                if sys.platform == "win32" else {"start_new_session": True}))
 
+        stderr_tail = b''
+        last_error = None
+
         async def drain_errors():
             # Drain continuously to avoid deadlock; never return raw credential-bearing stderr.
-            while await process.stderr.read(8192):
-                pass
+            nonlocal stderr_tail
+            while chunk := await process.stderr.read(8192):
+                stderr_tail = (stderr_tail + chunk)[-8192:]
 
         stderr_task = asyncio.create_task(drain_errors())
         try:
@@ -302,6 +339,8 @@ class Codex:
                         item = json.loads(line)
                     except (json.JSONDecodeError, UnicodeDecodeError):
                         continue
+                    if not isinstance(item, dict):
+                        continue
                     event_type = item.get("type", "")
                     if event_type == "item.completed":
                         detail = item.get("item", {})
@@ -310,16 +349,20 @@ class Codex:
                         elif detail.get("type") in {"command_execution", "file_change"}:
                             yield {"type": "status", "message": f"Codex 已完成：{detail['type']}"}
                     elif event_type == "turn.failed":
-                        raise ValueError("Codex 执行失败，请在项目目录运行 codex 检查登录、权限和配置。")
+                        raise codex_failure([item.get('error'), last_error], stderr_tail)
                     elif event_type == "error":
+                        last_error = item.get('message') or item.get('error')
                         yield {"type": "status", "message": "Codex 报告连接或执行问题，正在等待最终结果…"}
                     elif event_type in {"thread.started", "turn.started"}:
-                        yield {"type": "status", "message": "Codex 正在处理任务…"}
+                        timing = {'stage': 'codex_thread_started' if event_type == 'thread.started' else 'codex_turn_started',
+                                  'elapsed_ms': round((time.monotonic() - started) * 1000)}
+                        yield {"type": "status", "message": "Codex 正在处理任务…", 'timing': timing}
                 code = await process.wait()
                 if code:
-                    raise ValueError(f"Codex 未成功完成（退出码 {code}）。请更新官方 CLI 并运行 codex login；日常问答需 ChatGPT 登录和受支持的 CLI 安全选项。")
+                    await stderr_task
+                    raise codex_failure(last_error, stderr_tail)
         except TimeoutError as error:
-            raise ValueError("Codex 任务超过 10 分钟，已停止。") from error
+            raise CodexFailure('timeout') from error
         finally:
             await stop_owned_process(process)
             await stderr_task
@@ -342,7 +385,7 @@ class CodexChat(Codex):
         super().__init__(settings)
         self.login_lock = asyncio.Lock()
         self.login_checked = None
-        self.login_state = {"phase": "unchecked", "logged_in": False, "checked_at": None,
+        self.login_state = {"phase": "unchecked", "logged_in": False, "checked_at": None, "error_code": None,
                             "scope": "cli-login-only", "message": "启动后自动检测官方 Codex CLI 登录；不读取桌面 App 登录数据。"}
 
     def connection_status(self):
@@ -354,13 +397,16 @@ class CodexChat(Codex):
             ttl = 30 if self.login_state["logged_in"] else 2
             if cached and self.login_checked is not None and time.monotonic() - self.login_checked < ttl:
                 return self.connection_status()
-            self.login_state.update(phase="checking", logged_in=False, message="正在检测官方 Codex CLI 的 ChatGPT 登录…")
+            self.login_state.update(phase="checking", logged_in=False, error_code=None,
+                                    message="正在检测官方 Codex CLI 的 ChatGPT 登录…")
             try:
                 await self._check_login()
             except (ValueError, OSError) as error:
                 message = str(error) if isinstance(error, ValueError) else "无法运行官方 Codex CLI，请在电脑检查安装并执行 codex login。"
-                self.login_state.update(phase="attention", logged_in=False, message=message)
-                raise ValueError(message) from error
+                self.login_state.update(phase="attention", logged_in=False, error_code=getattr(error, 'code', 'failed'), message=message)
+                if isinstance(error, ValueError):
+                    raise
+                raise CodexFailure('failed') from error
             else:
                 self.login_state.update(phase="ready", logged_in=True,
                     message="已识别官方 Codex CLI 的 ChatGPT 登录；后续问答使用该登录，网络、权限和会员额度以实际回复为准。")
@@ -418,15 +464,18 @@ class CodexChat(Codex):
             # Status output is not returned or logged: some CLI versions display key fragments.
             text = (stdout + stderr).decode("utf-8", errors="replace").casefold()
             if process.returncode or len(text) > 65536 or 'chatgpt' not in text or 'api key' in text:
-                raise ValueError("Codex 日常问答只接受 ChatGPT 登录。请在电脑执行 codex login 并选择 ChatGPT，不使用 API Key 登录。")
+                raise CodexFailure('not_logged_in')
         except TimeoutError as error:
-            raise ValueError("Codex 登录状态检查超时，请在电脑终端检查官方 CLI。") from error
+            raise CodexFailure('login_timeout') from error
         finally:
             await stop_owned_process(process)
 
     async def _events(self, prompt, workspace):
         # Never use a cached diagnostic as authorization for an actual question.
+        started = time.monotonic()
         await self.check_login()
+        yield {'type': 'status', 'message': '已核实 ChatGPT 登录，正在启动 Codex 问答…',
+               'timing': {'stage': 'codex_login', 'elapsed_ms': round((time.monotonic() - started) * 1000)}}
         async with aclosing(super()._events(prompt, workspace)) as stream:
             async for event in stream:
                 yield event

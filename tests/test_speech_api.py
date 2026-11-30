@@ -136,7 +136,7 @@ def test_updates_block_new_speech_but_never_block_stop_or_disable(client_factory
     ('post', '/api/speech', {'enabled': False}), ('post', '/api/speech/stop', {}),
     ('post', '/api/speech/speak', {'text': '不允许远程发声', 'generation': 0})])
 def test_phone_cannot_remote_control_computer_speaker(client_factory, tmp_path, method, path, body):
-    client, _ = client_factory(settings=Settings(api_key='fixture', data_dir=str(tmp_path), mobile_enabled=True))
+    client, _ = client_factory(settings=Settings(api_key='fixture', chat_provider='api', data_dir=str(tmp_path), mobile_enabled=True))
     native = attach(client)
     headers = phone(client, pair(client)['token'])
     request = getattr(client, method)

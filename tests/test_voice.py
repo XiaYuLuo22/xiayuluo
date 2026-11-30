@@ -11,6 +11,7 @@ import httpx
 import pytest
 
 from assistant.voice import ConversationGate, DesktopVoice, WakeGate
+from assistant.voice_audio import FRAME_BYTES
 from tools.prepare_voice_model import MODEL, unpack
 
 
@@ -108,23 +109,23 @@ def test_running_voice_uses_no_wake_gate_and_revokes_when_ended(monkeypatch):
     class Stream:
         def __init__(self, *, callback, **kwargs):
             self.callback = callback
-        def __enter__(self):
-            self.callback(b'first utterance', 1, None, None)
-            return self
-        def __exit__(self, *args):
-            return False
+            self.samplerate = kwargs['samplerate']
+        def close(self):
+            calls.append('close microphone')
         def stop(self):
             calls.append('pause microphone')
         def start(self):
-            self.callback(b'stop utterance', 1, None, None)
+            self.callback(b'\x01' * (FRAME_BYTES * 4) + bytes(FRAME_BYTES * 50), 54 * 320, None, None)
 
     class Recognizer:
         def __init__(self, *args):
             self.count = 0
         def AcceptWaveform(self, audio):
+            return False
+        def PartialResult(self):
+            return '{}'
+        def FinalResult(self):
             self.count += 1
-            return True
-        def Result(self):
             return json.dumps({'text': '今天星期几' if self.count == 1 else '结束对话'})
         def Reset(self):
             pass
@@ -141,11 +142,15 @@ def test_running_voice_uses_no_wake_gate_and_revokes_when_ended(monkeypatch):
             return httpx.Response(200, json={'session_id': 'a' * 32, 'voice_token': 'fixture-lease'})
 
     monkeypatch.setitem(sys.modules, 'sounddevice', SimpleNamespace(
-        __spec__=ModuleSpec('sounddevice', loader=None), RawInputStream=Stream))
+        __spec__=ModuleSpec('sounddevice', loader=None), RawInputStream=Stream, default=SimpleNamespace(device=(0, -1)),
+        query_devices=lambda: [{'name': 'Fixture', 'hostapi': 0, 'default_samplerate': 16000, 'max_input_channels': 1}],
+        query_hostapis=lambda: [{'name': 'WASAPI'}], check_input_settings=lambda **_: None, PortAudioError=RuntimeError))
     monkeypatch.setitem(sys.modules, 'vosk', SimpleNamespace(
         __spec__=ModuleSpec('vosk', loader=None), SetLogLevel=lambda _: None,
         Model=lambda _: object(), KaldiRecognizer=Recognizer))
     monkeypatch.setattr('assistant.voice.httpx.Client', Client)
+    monkeypatch.setattr('assistant.voice_audio.webrtcvad.Vad',
+                        lambda _: SimpleNamespace(is_speech=lambda frame, rate: bool(frame[0])))
     voice = DesktopVoice('http://127.0.0.1:12345', 'fixture', platform='win32')
     voice._chat = lambda client, prompt: replies.append(prompt) or '星期五'
     voice._speak = lambda text: calls.append(('speak', text))
@@ -197,9 +202,8 @@ def test_external_chat_playback_pauses_and_flushes_asr_then_resumes():
     paused, finished = Event(), Event()
     calls = []
     stream = SimpleNamespace(stop=lambda: (calls.append('stop'), paused.set()), start=lambda: calls.append('start'))
-    recognizer = SimpleNamespace(Reset=lambda: calls.append('reset'))
     voice._speech_activity(True)
-    worker = Thread(target=lambda: (voice._pause_for_playback(stream, samples, recognizer), finished.set()))
+    worker = Thread(target=lambda: (voice._pause_for_playback(stream, samples, lambda: calls.append('reset')), finished.set()))
     worker.start()
     assert paused.wait(2)
     assert samples.empty()
@@ -216,9 +220,8 @@ def test_stopping_microphone_during_playback_never_restarts_it():
     calls = []
     paused = Event()
     stream = SimpleNamespace(stop=lambda: paused.set(), start=lambda: calls.append('unexpected restart'))
-    recognizer = SimpleNamespace(Reset=lambda: None)
     voice._speech_activity(True)
-    worker = Thread(target=lambda: voice._pause_for_playback(stream, Queue(), recognizer))
+    worker = Thread(target=lambda: voice._pause_for_playback(stream, Queue(), lambda: None))
     worker.start()
     assert paused.wait(2)
     voice.stop()
@@ -237,10 +240,10 @@ def test_voice_routes_auth_confirmation_and_no_mobile_access(client_factory):
     class Voice:
         running = False
         def status(self): return {'available': True, 'running': self.running}
-        def start(self): self.running = True; return self.status()
+        def start(self, *, diagnostic=False): self.running = True; return {**self.status(), 'diagnostic': diagnostic}
         def stop(self): self.running = False
     app.state.voice = Voice()
-    assert client.post('/api/voice/start', json={'confirm': True}).json()['running']
+    assert client.post('/api/voice/start', json={'confirm': True, 'diagnostic': True}).json()['diagnostic']
     app.state.updating = True
     assert client.post('/api/voice/start', json={'confirm': True}).status_code == 409
     assert client.post('/api/voice/stop').json()['stopped']

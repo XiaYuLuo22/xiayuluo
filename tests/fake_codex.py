@@ -20,6 +20,10 @@ if prompt == "slow":
 if prompt == "fail":
     print(json.dumps({"type": "turn.failed", "error": {"message": "fixture failure"}}), flush=True)
     sys.exit(1)
+if prompt in {"fixture-quota", "fixture-timeout"}:
+    reason = "You've hit your usage limit" if prompt == "fixture-quota" else "Request timed out"
+    print(json.dumps({"type": "turn.failed", "error": {"message": reason + " (PRIVATE_DIAGNOSTIC)"}}), flush=True)
+    sys.exit(1)
 if prompt == "fixture-write-workspace":
     assert not dialogue
     assert sys.argv[sys.argv.index('--sandbox') + 1] == 'workspace-write'

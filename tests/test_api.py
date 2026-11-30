@@ -131,7 +131,7 @@ def test_model_cannot_call_unshared_desktop_tool(client_factory):
 
 
 def test_runtime_metadata_and_endpoint_do_not_expose_credentials(client_factory, tmp_path):
-    settings = Settings(api_key='status-fixture-secret',
+    settings = Settings(api_key='status-fixture-secret', chat_provider='api',
         api_base='https://fixture-user:fixture-password@api.example/v1?key=fixture-query-secret#fragment',
         data_dir=str(tmp_path))
     client, _ = client_factory(settings=settings)

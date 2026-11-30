@@ -4,7 +4,7 @@ Windows 优先的个人测试 App：独立窗口、日常对话、Codex 编程�
 
 ## 当前开发状态
 
-当前源码 **0.1.19 / Android versionCode 20**，主动接话改为根据新活动与对话机会判断，不再按固定间隔发言；双端设置保留常用入口，将参数与长说明默认折叠。修正普通对话缺少真实开关状态，以及「回到桌面」未进入鼠标规划的问题。GitHub 一键更新沿用签名校验；正式 Release 尚未就绪，源码推送和 Actions 测试包不等于在线更新发布。Windows 测试包以成功的 Actions 构建为准，尚无新安卓 APK，未部署云服务；自动化测试不等于真机验收。
+当前源码 **0.1.20 / Android versionCode 21**。Windows 支持选择麦克风、单独检测输入、查看电平和临时转写，短暂停顿合并为同一轮。日常对话默认使用官方 Codex 的 ChatGPT 登录。测试包以实际 Actions 构建及校验结果为准，正式签名更新以 GitHub Releases 为准。
 
 | 能力 | 当前范围 |
 | --- | --- |
@@ -20,7 +20,7 @@ Windows 优先的个人测试 App：独立窗口、日常对话、Codex 编程�
 
 ## 日常聊天 App
 
-Windows 从成功的 [构建页面](https://github.com/XiaYuLuo22/xiayuluo/actions/workflows/windows-app.yml)下载 Artifacts 中的 `Xiayuluo-Windows`，解压运行 `Xiayuluo-Setup.exe`，以后直接打开桌面/开始菜单“夏鱼洛”。E盘存在时默认 `E:\Xiayuluo`，可改目录，不需要 CMD/Python。安装与用户数据路径见 [DESKTOP.md](DESKTOP.md)。
+Windows 从成功的 [构建页面](https://github.com/XiaYuLuo22/xiayuluo/actions/workflows/windows-app.yml)下载 Artifacts 中的 `Xiayuluo-Windows-test`，解压运行 `Xiayuluo-Setup.exe`，以后直接打开桌面/开始菜单“夏鱼洛”。E盘存在时默认 `E:\Xiayuluo`，可改目录，不需要 CMD/Python。安装与用户数据路径见 [DESKTOP.md](DESKTOP.md)。
 
 Android 安装记录见 [ANDROID_INSTALL.md](ANDROID_INSTALL.md)，手机配对和构建见 [MOBILE.md](MOBILE.md)；iOS 尚无 IPA。手机主聊天仍直连电脑；设备页的独立云面板需要另行部署可信 HTTPS 服务，不会把 GitHub 仓库当作实时云服务器。
 

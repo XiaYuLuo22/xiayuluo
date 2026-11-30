@@ -1,6 +1,6 @@
 # 夏鱼洛 GitHub 一键更新
 
-当前源码0.1.19 / Android versionCode20。点击「GitHub 一键更新」后，App自动从固定GitHub Releases获取签名清单与安装包，不跳转浏览器、不要求本人去GitHub手动下载，也无需另建更新服务器。Windows校验后重启替换，Android交系统确认覆盖安装。
+当前源码0.1.20 / Android versionCode21。点击「GitHub 一键更新」后，App自动从固定GitHub Releases获取签名清单与安装包，不跳转浏览器、不要求本人去GitHub手动下载，也无需另建更新服务器。Windows校验后重启替换，Android交系统确认覆盖安装。
 
 仓库已公开，但目前没有正式签名Release；Windows测试包以成功的Actions构建产物为准，尚无新安卓APK。发布配置仍暂缓，**不绕过校验、不更换原签名**；公开源码、构建产物、正式更新与真机验收不是同一状态。
 

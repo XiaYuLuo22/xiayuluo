@@ -40,6 +40,10 @@ OpenCV wheel可包含FFmpeg等额外组件，不能只保留MIT/Apache简称：�
 
 Windows 可选 [python-sounddevice](https://github.com/spatialaudio/python-sounddevice) 0.5.6（MIT，调用 PortAudio）和 [pyttsx3](https://github.com/nateshmbhat/pyttsx3) 2.99（MPL-2.0，使用系统 SAPI）。Windows 原始许可由打包脚本从实际依赖中收集；系统声音不随源码复制。独立 JVM 状态机测试使用 Kotlin 2.2.10（Apache-2.0）与 JUnit 4.13.2（EPL-1.0），不把测试依赖打进 APK。
 
+Windows 输入转换使用 [Python-SoXR 1.2.0](https://github.com/dofuuz/python-soxr/tree/v1.2.0)（LGPL-2.1-or-later，原始源码和构建说明在该版本中），分句使用 [webrtcvad-wheels 2.0.14.post1](https://pypi.org/project/webrtcvad-wheels/2.0.14.post1/)（MIT 与内含的 WebRTC 许可）。两者通过独立的 Python 原生扩展随 Windows 包提供，保留实际 wheel 的许可证和许可文本。Android 继续使用其原生音频实现。
+
+录音回放实验使用 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) 的 SenseVoice INT8 转换。模型遵循 [SenseVoiceSmall 上游说明](https://github.com/FunAudioLLM/SenseVoice#license) 中的模型条款，评测模型和样本不随 App 分发。
+
 ## 手机 App 其余开发依赖
 
 更新模块使用 [cryptography](https://github.com/pyca/cryptography) 50.0.2（Apache-2.0 或 BSD-3-Clause）验证 Ed25519，间接依赖 CFFI 2.1.1（MIT）及 pycparser 3.11（BSD-3-Clause），版本锁在 `requirements.lock`，原始许可随 Windows 发行包收集。手机使用 [noble-curves](https://github.com/paulmillr/noble-curves) / [noble-hashes](https://github.com/paulmillr/noble-hashes) 2.4.0（MIT）作相同签名校验，并使用官方 Expo FileSystem 58.0.9、IntentLauncher 58.0.3、Application 58.1.2（MIT）下载/校验 APK、打开系统安装器及获取已安装版本；精确 npm 来源与 integrity 在锁文件中，原始许可随 APK 收集。

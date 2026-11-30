@@ -81,7 +81,7 @@ def test_non_windows_native_window_cannot_claim_observation(client_factory):
     ('post', 'proactive', {'enabled': True}), ('get', 'proactive/events', None),
     ('post', 'greeting', {})])
 def test_phone_cannot_access_observation_or_make_desktop_greet(client_factory, tmp_path, method, path, body):
-    client, _ = client_factory(settings=Settings(api_key='fixture', data_dir=str(tmp_path), mobile_enabled=True))
+    client, _ = client_factory(settings=Settings(api_key='fixture', chat_provider='api', data_dir=str(tmp_path), mobile_enabled=True))
     enable_fixture(client)
     native = attach(client)
     headers = phone(client, pair(client)['token'])

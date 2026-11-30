@@ -8,13 +8,26 @@ import traceback
 
 def run():
     freeze_support()
+    smoke = os.environ.get('ASSISTANT_PACKAGED_SMOKE') == '1' and '--serve' in sys.argv
     try:
         from assistant.__main__ import main
+        if smoke and getattr(sys, 'frozen', False):
+            import sounddevice  # Verify the bundled PortAudio DLL without opening any device.
+            import vosk
+            from assistant.voice import model_directory
+            from assistant.voice_audio import ASR_RATE, PcmFrames, VoskPhrase
+
+            vosk.SetLogLevel(-1)
+            model = vosk.Model(str(model_directory()))
+            phrase = VoskPhrase(vosk.KaldiRecognizer(model, ASR_RATE))
+            frames = PcmFrames(48000, 2).feed(bytes(48000 * 4))
+            if not frames or any(phrase.feed(frame) is not None for frame in frames):
+                raise RuntimeError('Packaged microphone resampling or silence recognition failed.')
         return main()
     except BaseException:
         # This diagnostic is only for an isolated build smoke run. Normal user
         # launches retain the original exception behavior and create no report.
-        if os.environ.get("ASSISTANT_PACKAGED_SMOKE") == "1" and "--serve" in sys.argv:
+        if smoke:
             diagnostic = traceback.format_exc()
             try:
                 with (Path.cwd() / "packaged-smoke-error.txt").open("x", encoding="utf-8") as output:

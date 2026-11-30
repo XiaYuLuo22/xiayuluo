@@ -30,7 +30,7 @@ def pair(client, name="我的手机"):
 
 
 def mobile_client(client_factory, tmp_path):
-    return client_factory(settings=Settings(api_key="fixture", data_dir=str(tmp_path), mobile_enabled=True))[0]
+    return client_factory(settings=Settings(api_key="fixture", chat_provider="api", data_dir=str(tmp_path), mobile_enabled=True))[0]
 
 
 def test_mobile_disabled_and_invites_require_local_authorization(client_factory):
@@ -246,7 +246,7 @@ def test_gateway_forwards_text_before_stream_finishes(client_factory, tmp_path):
             yield b'data: {"choices":[{"delta":{"content":"first"},"finish_reason":null}]}\n\n'
             await asyncio.sleep(.8)
             yield b'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'
-    client, _ = client_factory(settings=Settings(api_key='fixture', data_dir=str(tmp_path), mobile_enabled=True),
+    client, _ = client_factory(settings=Settings(api_key='fixture', chat_provider='api', data_dir=str(tmp_path), mobile_enabled=True),
         handler=lambda request: httpx.Response(200, stream=Slow(), headers={'Content-Type': 'text/event-stream'}))
     credential = pair(client)
     session = client.post('/api/sessions').json()['id']

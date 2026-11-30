@@ -27,6 +27,7 @@ def build_command(output, work):
         "--paths", str(ROOT), "--collect-all", "webview", "--collect-all", "pythonnet",
         "--collect-all", "clr_loader", "--hidden-import", "clr", "--collect-submodules", "uvicorn",
         "--collect-all", "vosk", "--collect-all", "sounddevice", "--collect-all", "_sounddevice_data",
+        "--collect-all", "soxr", "--hidden-import", "_webrtcvad",
         "--collect-all", "pyttsx3", "--collect-all", "comtypes", "--hidden-import", "pyttsx3.drivers.sapi5", "--hidden-import", "pythoncom",
         "--hidden-import", "transitions", "--hidden-import", "transitions.extensions.asyncio",
         "--collect-all", "mss", "--hidden-import", "cv2",

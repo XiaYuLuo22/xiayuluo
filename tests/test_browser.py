@@ -68,7 +68,7 @@ def browser_app(tmp_path):
         prompt = json.loads(request.content)['messages'][-1]['content']
         parts = ['## 功能检查\n\n', MARKDOWN_SAMPLE[len('## 功能检查\n\n'):]] if '展示排版测试' in prompt else None
         return httpx.Response(200, stream=SlowModelStream(parts), headers={'Content-Type': 'text/event-stream'})
-    app = create_app(Settings(api_key='fixture-only', data_dir=str(tmp_path), codex_workspace=str(tmp_path), approval_mode='manual'),
+    app = create_app(Settings(api_key='fixture-only', chat_provider='api', data_dir=str(tmp_path), codex_workspace=str(tmp_path), approval_mode='manual'),
                      transport=httpx.MockTransport(handler))
     app.state.desktop.enabled = True
     app.state.desktop.driver = FakeDesktop()
@@ -126,6 +126,49 @@ def test_browser_streaming_memory_and_mobile_layout(page):
     page.set_viewport_size({'width': 390, 'height': 844})
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
     playwright_api.expect(page.locator('#prompt')).to_be_visible()
+
+
+def test_browser_desktop_microphone_selection_and_live_diagnostics(page, browser_app):
+    _, app = browser_app
+    app.state.presentation = 'desktop'
+    microphone = {'id': 'c' * 24, 'name': '测试 USB 麦克风', 'host': 'WASAPI', 'default': False, 'selectable': True}
+
+    class Voice:
+        selected, running = None, False
+
+        def inputs(self):
+            return {'selected': self.selected, 'devices': [microphone]}
+
+        def select_input(self, device):
+            self.selected = device
+            return {'selected': self.selected}
+
+        def status(self):
+            capture = {'device': {**microphone, 'sample_rate': 48000, 'channels': 2}, 'frames': 120,
+                       'level_dbfs': -23.4, 'peak_dbfs': -10.2, 'partial': '夏鱼', 'last_text': '上一次的转写'}
+            return {'available': True, 'running': self.running,
+                    'capture': capture if self.running else {}, 'message': '检测中' if self.running else '待机'}
+
+        def start(self, *, diagnostic):
+            assert diagnostic and self.selected == microphone['id']
+            self.running = True
+            return self.status()
+
+        def stop(self):
+            self.running = False
+
+    app.state.voice = Voice()
+    page.reload()
+    page.locator('[data-view="settings"]').click()
+    page.locator('#voice-input').select_option(microphone['id'])
+    playwright_api.expect(page.locator('#voice-input')).to_be_enabled()
+    page.locator('#voice-diagnose').click()
+    playwright_api.expect(page.locator('#voice-active-input')).to_contain_text('48000 Hz / 2 声道')
+    playwright_api.expect(page.locator('#voice-level')).to_have_text('-23.4 dBFS')
+    playwright_api.expect(page.locator('#voice-partial')).to_have_text('夏鱼')
+    playwright_api.expect(page.locator('#voice-input')).to_be_disabled()
+    page.locator('#voice-stop').click()
+    playwright_api.expect(page.locator('#voice-partial')).to_have_text('—')
 
 
 def test_browser_shared_workspace_and_bound_confirmation(page, browser_app):
@@ -186,7 +229,7 @@ def test_browser_automatically_identifies_codex_login_on_open_without_model_requ
     app.state.codex_chat.command_prefix = lambda: [sys.executable, str(Path(__file__).parent / 'fake_codex.py'), '--fixture-api-login']
     with page.expect_response('**/api/codex/connect?refresh=true'):
         page.locator('#connect-codex').click()
-    playwright_api.expect(page.locator('#codex-connection')).to_contain_text('只接受 ChatGPT 登录')
+    playwright_api.expect(page.locator('#codex-connection')).to_contain_text('需要 ChatGPT 登录')
     playwright_api.expect(page.locator('#model-status')).to_contain_text('登录需处理')
     assert not app.state.model_requests and not app.state.memory.sessions()
 

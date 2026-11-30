@@ -25,6 +25,10 @@ class Settings:
     cloud_sync_url: str = ''
     cloud_sync_device_token: str = ''
 
+    def chat_source(self, preference=None):
+        selection = self.chat_provider if preference in (None, 'auto') else preference
+        return 'api' if selection == 'api' else 'codex'
+
     @classmethod
     def load(cls, env_file=None):
         # Only read the selected project's .env, never search parent directories.

@@ -7,10 +7,12 @@ Tool/Codex approvals are deliberately not implemented here.
 """
 import importlib.util
 import json
+from contextlib import nullcontext
 from pathlib import Path
 from queue import Empty, Full, Queue
 import re
 import sys
+from tempfile import NamedTemporaryFile
 from threading import Event, Lock, Thread
 import time
 
@@ -19,6 +21,10 @@ import httpx
 
 WAKE_NAMES = ("夏鱼洛", "夏雨洛", "夏雨落", "下雨落")
 STOP_WORDS = {"停止对话", "结束对话", "退出语音", "停止监听"}
+
+
+class VoiceReplyError(ValueError):
+    pass
 
 
 class WakeGate:
@@ -78,7 +84,7 @@ def model_directory():
 
 
 class DesktopVoice:
-    def __init__(self, url, token, *, platform=None, model=None, autostart=True, speech=None):
+    def __init__(self, url, token, *, platform=None, model=None, autostart=True, speech=None, data_dir=None):
         self.url, self.token = url, token
         self.platform = platform or sys.platform
         self.model = Path(model) if model else model_directory()
@@ -89,6 +95,12 @@ class DesktopVoice:
         self.connection = None
         self.voice_token = None
         self.microphone = None
+        self.input_path = Path(data_dir) / 'voice-input.json' if data_dir is not None else None
+        self.input_id = None
+        self.input_error = ''
+        self.diagnostic = False
+        self.capture = {}
+        self._load_input()
         self.autostart = autostart
         self.autostart_attempted = False
         self.speech = speech
@@ -104,6 +116,57 @@ class DesktopVoice:
         else:
             self.speech_active.clear()
 
+    def _load_input(self):
+        if self.input_path is None or not self.input_path.exists():
+            return
+        try:
+            if self.input_path.stat().st_size > 1024:
+                raise ValueError('oversize')
+            self.input_id = json.loads(self.input_path.read_text(encoding='utf-8'))['device']
+            if self.input_id is not None and (not isinstance(self.input_id, str)
+                                              or not re.fullmatch(r'[a-f0-9]{24}', self.input_id)):
+                raise ValueError('invalid device')
+        except (OSError, ValueError, KeyError, TypeError):
+            self.input_id = None
+            self.input_error = '麦克风设置无法读取，请重新选择输入设备。'
+
+    def inputs(self):
+        if self.platform != 'win32' or not importlib.util.find_spec('sounddevice'):
+            raise ValueError('此电脑未安装 Windows 麦克风支持。')
+        import sounddevice as sd
+        from .voice_audio import input_devices
+        devices, default = input_devices(sd)
+        counts = {}
+        for device in devices:
+            counts[device.id] = counts.get(device.id, 0) + 1
+        return {'selected': self.input_id, 'warning': self.input_error, 'devices': [
+            {**device.public(), 'default': device.index == default, 'selectable': counts[device.id] == 1}
+            for device in devices]}
+
+    def select_input(self, device_id):
+        with self.lock:
+            if self.thread and self.thread.is_alive():
+                raise ValueError('请先停止监听，再更换麦克风。')
+            if device_id is not None and not any(device['id'] == device_id and device['selectable']
+                                                 for device in self.inputs()['devices']):
+                raise ValueError('该麦克风不存在或名称重复，请刷新列表后重新选择。')
+            if self.input_path is not None:
+                temporary = None
+                try:
+                    with NamedTemporaryFile(mode='w', encoding='utf-8', dir=self.input_path.parent,
+                                            prefix='.voice-input-', delete=False) as output:
+                        temporary = Path(output.name)
+                        json.dump({'device': device_id}, output)
+                    temporary.replace(self.input_path)
+                except OSError as error:
+                    raise ValueError('无法保存麦克风设置。') from error
+                finally:
+                    if temporary is not None:
+                        temporary.unlink(missing_ok=True)
+            self.input_id = device_id
+            self.input_error = ''
+            return {'selected': self.input_id}
+
     @staticmethod
     def _clear_audio(samples):
         while True:
@@ -112,20 +175,26 @@ class DesktopVoice:
             except Empty:
                 return
 
-    def _pause_for_playback(self, stream, samples, recognizer):
+    def _resume_input(self, stream):
+        with self.lock:
+            if self.stop_event.is_set():
+                return False
+            stream.start()
+            return True
+
+    def _pause_for_playback(self, stream, samples, reset):
         """Only the ASR worker stops/restarts its native stream, never the UI/TTS thread."""
         if not self.speech_active.is_set():
             return False
         stream.stop()
         self._clear_audio(samples)
-        recognizer.Reset()
+        reset()
         self.phase, self.message = "speaking", "正在朗读回复，暂停麦克风识别以避免回声。"
         while self.speech_active.is_set() and not self.stop_event.wait(.03):
             pass
         self._clear_audio(samples)
-        recognizer.Reset()
-        if not self.stop_event.is_set():
-            stream.start()
+        reset()
+        if self._resume_input(stream):
             self.phase, self.message = "listening", "可以直接说话，无需唤醒词；完整识别文字将用于只读问答。"
         return True
 
@@ -144,7 +213,7 @@ class DesktopVoice:
     def available(self):
         if self.platform != "win32":
             return False, "仅 Windows 桌面 App 支持本机语音；网页/云端不监听麦克风。"
-        if not all(importlib.util.find_spec(name) for name in ("vosk", "sounddevice")):
+        if not all(importlib.util.find_spec(name) for name in ('vosk', 'sounddevice', 'numpy', 'soxr', 'webrtcvad')):
             return False, '缺少语音依赖，请安装 .[app,desktop,voice] 或使用含语音的新版安装包。'
         if not (self.model / "am/final.mdl").is_file():
             return False, "缺少官方离线中文模型，请先运行 tools/prepare_voice_model.py。"
@@ -155,7 +224,8 @@ class DesktopVoice:
         return {"available": available, "reason": reason, "running": bool(self.thread and self.thread.is_alive()),
                 "phase": self.phase, "message": self.message, "session_id": self.session,
                 "mode": "conversation", "wake_word": None, "follow_up_seconds": None,
-                "autostart": self.autostart, "autostart_attempted": self.autostart_attempted}
+                "autostart": self.autostart, "autostart_attempted": self.autostart_attempted,
+                "diagnostic": self.diagnostic, "capture": dict(self.capture)}
 
     def app_opened(self):
         """Called by the native window, never by headless service/UI polling."""
@@ -167,17 +237,25 @@ class DesktopVoice:
             self.phase, self.message = "off", "自动语音未开启：" + str(error)
             return self.status()
 
-    def start(self, *, automatic=False):
+    def start(self, *, automatic=False, diagnostic=False):
         with self.lock:
             if automatic and (not self.autostart or self.autostart_attempted):
                 return self.status()
             self.autostart_attempted = True
             if self.thread and self.thread.is_alive():
+                if not automatic and diagnostic != self.diagnostic:
+                    raise ValueError('请先停止当前监听，再切换麦克风检测或语音对话。')
                 return self.status()
             ready, reason = self.available()
             if not ready:
                 raise ValueError(reason)
+            if self.input_error:
+                raise ValueError(self.input_error)
             self.stop_event = Event()
+            self.diagnostic = diagnostic
+            self.capture = {}
+            if self.speech is not None:
+                self.speech.block_background(True)
             self.phase, self.message = "starting", "正在加载离线模型和麦克风…"
             self.thread = Thread(target=self._run, name="xiayuluo-offline-voice", daemon=True)
             self.thread.start()
@@ -224,7 +302,9 @@ class DesktopVoice:
                     continue
                 event = json.loads(line[5:].strip())
                 if event.get("type") == "error":
-                    raise ValueError("本轮回复失败；请在聊天页查看详情。")
+                    from .tools import CodexFailure
+                    message = CodexFailure.MESSAGES.get(event.get('code'), '本轮回复失败；请在聊天页查看详情。')
+                    raise VoiceReplyError(message)
                 if event.get("type") == "text":
                     text.append(event.get("text", ""))
                     if sum(map(len, text)) > 100000:
@@ -242,96 +322,155 @@ class DesktopVoice:
             return "本轮需要你在电脑待确认任务中批准。批准后的回答请查看聊天记录。"
         return "".join(text) or "本轮没有可朗读的回复。"
 
+    def _heartbeat(self, halt, lease_token):
+        with httpx.Client(headers={'X-Assistant-Token': self.token}, trust_env=False, timeout=5) as pulse:
+            while not halt.wait(40):
+                try:
+                    self._request(pulse, 'voice/heartbeat', {'voice_token': lease_token})
+                except Exception:
+                    if not halt.is_set():
+                        self.stop()
+                        self.phase, self.message = 'error', '语音授权连接已中断，监听已停止，请重新开启。'
+                    return
+
+    def _listen(self, samples, overflow, stream, device, phrase, client):
+        from .voice_audio import MicrophoneError, PcmFrames, SILENCE_DBFS, level_dbfs
+
+        pcm = PcmFrames(device['sample_rate'], device['channels'], device['dtype'])
+        self.capture = {'device': device, 'frames': 0, 'level_dbfs': None, 'peak_dbfs': None,
+                        'partial': '', 'last_text': '', 'discontinuities': 0}
+        gate = ConversationGate()
+        generation = self.speech_generation
+        last_input = time.monotonic()
+        listening = ('正在检测本机麦克风；转写仅在此处显示。' if client is None else
+                     '可以直接说话，无需唤醒词；说“停止监听”可关闭麦克风。')
+
+        def reset_audio():
+            self._clear_audio(samples)
+            pcm.reset()
+            phrase.reset()
+            self.capture.update(level_dbfs=None, partial='')
+
+        self.phase, self.message = 'listening', listening
+        while not self.stop_event.is_set():
+            if self._pause_for_playback(stream, samples, reset_audio):
+                generation = self.speech_generation
+                last_input = time.monotonic()
+                self.message = listening
+                continue
+            if generation != self.speech_generation or overflow.is_set():
+                if overflow.is_set():
+                    overflow.clear()
+                    self.capture['discontinuities'] += 1
+                    self.message = '麦克风输入有中断，已丢弃不完整语句；请再说一次。'
+                reset_audio()
+                generation = self.speech_generation
+            try:
+                audio = samples.get(timeout=.1)
+            except Empty:
+                if time.monotonic() - last_input > 3 and not self.stop_event.is_set():
+                    raise MicrophoneError(f'已打开「{device["name"]}」，但 3 秒未收到音频，请检查权限、占用或连接。')
+                continue
+            last_input = time.monotonic()
+            for frame in pcm.feed(audio):
+                if self.stop_event.is_set() or generation != self.speech_generation or overflow.is_set():
+                    break
+                dbfs = level_dbfs(frame)
+                old_level = self.capture['level_dbfs']
+                peak = self.capture['peak_dbfs']
+                self.capture.update(frames=self.capture['frames'] + 1,
+                                    level_dbfs=max(dbfs, (old_level if old_level is not None else SILENCE_DBFS) - 3),
+                                    peak_dbfs=max(dbfs, peak if peak is not None else SILENCE_DBFS))
+                transcript = phrase.feed(frame)
+                self.capture['partial'] = phrase.partial
+                if transcript is None:
+                    continue
+                self.capture['last_text'] = transcript
+                self.message = listening if transcript else '检测到声音，本句没有可用转写。'
+                if client is None or self.stop_event.is_set() or generation != self.speech_generation or overflow.is_set():
+                    continue
+                action, prompt = gate.feed(transcript)
+                if action == 'ignore':
+                    continue
+                stream.stop()
+                if action == 'stop':
+                    self.stop_event.set()
+                    break
+                self.capture['level_dbfs'] = None
+                self.phase, self.message = 'thinking', '正在进行只读语音问答；回答时暂停识别。'
+                reply = self._chat(client, prompt)
+                if self.stop_event.is_set():
+                    break
+                self.phase, self.message = 'speaking', '正在朗读，暂停识别以避免回声。'
+                self._speak(reply)
+                reset_audio()
+                generation = self.speech_generation
+                self._resume_input(stream)
+                last_input = time.monotonic()
+                self.phase, self.message = 'listening', listening
+                break  # Remaining frames predate the answer and can't begin another turn.
+
     def _run(self):
-        stream = model = recognizer = None
+        stream = None
+        failure = '无法加载离线中文识别器，请检查安装包或本地模型。'
+        reported_errors = (VoiceReplyError,)
         try:
             import sounddevice as sd
             import vosk
+            from .voice_audio import ASR_RATE, MicrophoneError, VoskPhrase, open_input
+
+            reported_errors = (VoiceReplyError, MicrophoneError)
             vosk.SetLogLevel(-1)
             model = vosk.Model(str(self.model))
-            recognizer = vosk.KaldiRecognizer(model, 16000)
+            phrase = VoskPhrase(vosk.KaldiRecognizer(model, ASR_RATE))
             if self.stop_event.is_set():
                 return
-            samples = Queue(maxsize=30)
+            samples = Queue(maxsize=64)
             overflow = Event()
+
             def receive(data, frames, timing, status):
                 if self.speech_active.is_set() or self.stop_event.is_set():
-                    return  # Discard playback/echo buffers before any ASR processing.
+                    return
                 if status:
                     overflow.set()
                 try:
                     samples.put_nowait(bytes(data))
                 except Full:
                     overflow.set()
-            gate = ConversationGate()
-            with httpx.Client(headers={"X-Assistant-Token": self.token}, trust_env=False,
-                              timeout=httpx.Timeout(100, connect=5)) as client:
+
+            failure = '无法启动麦克风，请检查权限、占用或连接。'
+            stream, device = open_input(sd, self.input_id, receive)
+            with self.lock:
                 if self.stop_event.is_set():
                     return
-                lease = self._request(client, "voice/sessions", {"confirm": True})
-                self.session, self.voice_token = lease["session_id"], lease["voice_token"]
-                if self.stop_event.is_set():
-                    return
-                halt = self.stop_event
-                def heartbeat():
-                    with httpx.Client(headers={"X-Assistant-Token": self.token}, trust_env=False, timeout=5) as pulse:
-                        while not halt.wait(40):
-                            try:
-                                self._request(pulse, "voice/heartbeat", {"voice_token": self.voice_token})
-                            except Exception:
-                                if not halt.is_set():
-                                    self.stop()
-                                    self.phase, self.message = "error", "语音授权连接已中断，监听已停止，请重新开启。"
-                Thread(target=heartbeat, name="xiayuluo-voice-lease", daemon=True).start()
-                with sd.RawInputStream(samplerate=16000, blocksize=4000, dtype="int16", channels=1, callback=receive) as stream:
-                    self.microphone = stream
-                    observed_speech_generation = self.speech_generation
-                    self.phase, self.message = "listening", "可以直接说话，无需唤醒词；最小化后仍运行，可随时停止监听。"
-                    while not self.stop_event.is_set():
-                        if observed_speech_generation != self.speech_generation:
-                            self._clear_audio(samples)
-                            recognizer.Reset()
-                            observed_speech_generation = self.speech_generation
-                        if self._pause_for_playback(stream, samples, recognizer):
-                            continue
-                        if overflow.is_set():
-                            raise ValueError("麦克风输入溢出或异常，监听已停止，请检查设备后重新开启。")
-                        try:
-                            audio = samples.get(timeout=.25)
-                        except Empty:
-                            continue
-                        if self.speech_active.is_set():
-                            continue
-                        if not recognizer.AcceptWaveform(audio):
-                            continue
-                        action, prompt = gate.feed(json.loads(recognizer.Result()).get("text", ""))
-                        if action == "ignore":
-                            continue
-                        stream.stop()  # Never hear our own synthesized voice or send ambient audio while busy.
-                        if action == "stop":
-                            self.stop_event.set()
-                            break
-                        self.phase, self.message = "thinking", "正在进行只读语音问答；回答时暂停识别。"
-                        reply = self._chat(client, prompt)
-                        if self.stop_event.is_set():
-                            break
-                        self.phase, self.message = "speaking", "正在朗读，暂停识别以避免回声。"
-                        self._speak(reply)
-                        self._clear_audio(samples)
-                        recognizer.Reset()
-                        self.stop_event.wait(.3)
-                        if not self.stop_event.is_set():
-                            stream.start()
-                            self.phase, self.message = "listening", "可以接着说话，无需唤醒词；说“停止监听”可关闭麦克风。"
-        except Exception:
+                self.microphone = stream
+            context = (nullcontext() if self.diagnostic else httpx.Client(headers={'X-Assistant-Token': self.token},
+                       trust_env=False, timeout=httpx.Timeout(100, connect=5)))
+            with context as client:
+                if client is not None and not self.stop_event.is_set():
+                    failure = '语音问答授权失败，请重新打开 App 后重试。'
+                    lease = self._request(client, 'voice/sessions', {'confirm': True})
+                    self.session, self.voice_token = lease['session_id'], lease['voice_token']
+                    Thread(target=self._heartbeat, args=(self.stop_event, self.voice_token),
+                           name='xiayuluo-voice-lease', daemon=True).start()
+                failure = '语音已停止，请检查麦克风和聊天配置。可先单独检测麦克风。'
+                self._listen(samples, overflow, stream, device, phrase, client)
+        except Exception as error:
             if not self.stop_event.is_set():
-                self.phase, self.message = "error", "语音已停止：请检查离线模型、麦克风权限/占用、系统中文语音和聊天配置，再手动开启。"
+                self.phase, self.message = 'error', str(error) if isinstance(error, reported_errors) else failure
         finally:
             self.stop_event.set()
             self.microphone = None
             self.connection = None
+            if stream is not None:
+                try:
+                    stream.close()
+                except Exception:
+                    pass
+            self.capture.update(level_dbfs=None, partial='', last_text='')
             if self.speech is not None:
                 self.speech.stop(source='voice')
+                self.speech.block_background(False)
             if self.voice_token:
                 try:
                     with httpx.Client(headers={"X-Assistant-Token": self.token}, trust_env=False, timeout=3) as revoke:
