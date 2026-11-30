@@ -60,14 +60,16 @@ jobs:
             throw "Authenticode verification failed: installer=$setupSignature app=$appSignature"
           }
           Copy-Item 'windows-tests.xml' 'dist/desktop/windows-tests.xml'
-          @{
+          $verification = @{
             version = $version
             channel = 'test'
             installer_sha256 = (Get-FileHash -Algorithm SHA256 $installer).Hash.ToLowerInvariant()
             installer_authenticode = $setupSignature
             executable_authenticode = $appSignature
             installed_backend = 'passed'
-          } | ConvertTo-Json | Tee-Object -FilePath 'dist/desktop/windows-test-verification.json'
+          }
+          $verification | ConvertTo-Json | Set-Content -Encoding utf8 'dist/desktop/windows-test-verification.json'
+          Write-Output "::notice title=Windows test verification::$($verification | ConvertTo-Json -Compress)"
       - uses: actions/upload-artifact@v4
         with:
           name: Xiayuluo-Windows-test

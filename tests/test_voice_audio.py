@@ -60,7 +60,7 @@ def test_live_resampler_keeps_stereo_blocks_contiguous_and_reports_measured_leve
     assert level_dbfs(bytes(FRAME_BYTES)) == -90
     source.reset()
     silence = source.feed(bytes(rate * 4))
-    assert silence and all(level_dbfs(frame) < -80 for frame in silence)  # Int16 resampling adds low-level dither.
+    assert silence and all(frame == bytes(FRAME_BYTES) for frame in silence)
 
 
 def test_phrase_keeps_early_onset_shows_partial_and_joins_short_pause():

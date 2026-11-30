@@ -44,6 +44,14 @@ jobs:
             cat "$work/asr-metrics.json"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+          python - "$work/asr-metrics.json" "$work/source.txt" <<'PY'
+          import json, sys
+          from pathlib import Path
+          metrics = json.loads(Path(sys.argv[1]).read_text())
+          source = Path(sys.argv[2]).read_text().strip()
+          print('::notice title=Replay scope::' + source)
+          print('::notice title=Offline ASR metrics::' + json.dumps(metrics, separators=(',', ':')))
+          PY
       - uses: actions/upload-artifact@v4
         with:
           name: Xiayuluo-ASR-replay

@@ -90,7 +90,7 @@ class PcmFrames:
 
     def reset(self):
         self.buffer = bytearray()
-        self.resampler = (soxr.ResampleStream(self.rate, ASR_RATE, 1, dtype='int16', quality='LQ')
+        self.resampler = (soxr.ResampleStream(self.rate, ASR_RATE, 1, dtype='float32', quality='LQ')
                           if self.rate != ASR_RATE else None)
 
     def feed(self, audio):
@@ -102,7 +102,9 @@ class PcmFrames:
             if self.channels != 1:
                 samples = samples.reshape(-1, self.channels).mean(axis=1).astype(np.int16)
             if self.resampler is not None:
-                samples = self.resampler.resample_chunk(samples)
+                # Keep silence silent. SoXR's int16 conversion adds dither.
+                filtered = self.resampler.resample_chunk(samples.astype(np.float32))
+                samples = np.clip(np.rint(filtered), -32768, 32767).astype(np.int16)
             audio = samples.astype('<i2', copy=False).tobytes()
         self.buffer.extend(audio)
         count = len(self.buffer) // FRAME_BYTES
