@@ -9,7 +9,7 @@ import time
 import httpx
 
 
-def smoke(command, expected_version, *, timeout=30):
+def smoke(command, expected_version, *, timeout=30, data_dir=None, training_dir=None, check=None):
     if not command or isinstance(command, (str, bytes)):
         raise ValueError("Smoke command must be an argument list.")
     with TemporaryDirectory(prefix="xiayuluo-packaged-smoke-") as temporary:
@@ -19,7 +19,9 @@ def smoke(command, expected_version, *, timeout=30):
             port = listener.getsockname()[1]
         environment = {name: value for name, value in os.environ.items()
                        if not name.endswith(("API_KEY", "MODEL_KEY"))}
-        environment.update(ASSISTANT_DATA_DIR=str(directory / "memory"), ASSISTANT_PORT=str(port),
+        environment.update(ASSISTANT_DATA_DIR=str(data_dir or directory / "memory"), ASSISTANT_PORT=str(port),
+            ASSISTANT_TRAINING_DIR=str(training_dir or directory / 'training'),
+            CLOUD_SYNC_URL='', CLOUD_SYNC_DEVICE_TOKEN='',
             ASSISTANT_PACKAGED_SMOKE="1",
             MOBILE_ENABLED="false", DESKTOP_ENABLED="false", VOICE_AUTOSTART="false",
             APPROVAL_MODE="manual", CHAT_PROVIDER="codex", CODEX_WORKSPACE="",
@@ -69,12 +71,15 @@ def smoke(command, expected_version, *, timeout=30):
                     token = bootstrap.get("token")
                     if not isinstance(token, str) or len(token) < 20:
                         raise RuntimeError("Packaged backend bootstrap is incomplete.")
-                    voice = client.get(base + "/api/voice", headers={"X-Assistant-Token": token})
+                    headers = {"X-Assistant-Token": token}
+                    voice = client.get(base + "/api/voice", headers=headers)
                     voice.raise_for_status()
                     if voice.json().get("running") is not False:
                         raise RuntimeError("Packaged backend unexpectedly started voice listening.")
                     if process.poll() is not None:
                         raise RuntimeError("Packaged backend stopped during readiness checks.")
+                    if check is not None:
+                        check(client, base, headers)
                     return {"version": expected_version, "voice_running": False, "api_configured": False}
             raise RuntimeError("Packaged backend did not become ready within the smoke timeout.")
         finally:

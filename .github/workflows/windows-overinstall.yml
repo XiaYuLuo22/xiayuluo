@@ -1,0 +1,68 @@
+name: Verify Windows test package overinstall
+
+on:
+  push:
+    branches: ['codex/xiayuluo-overinstall-0.1.20']
+  workflow_dispatch:
+    inputs:
+      baseline_run:
+        description: Windows Actions run containing the baseline installer
+        required: true
+        type: string
+      baseline_version:
+        description: Version of the baseline installer
+        required: true
+        type: string
+      candidate_run:
+        description: Windows Actions run containing the verified test installer
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  overinstall:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    env:
+      PYTHONUTF8: '1'
+      BASELINE_VERSION: ${{ inputs.baseline_version || '0.1.19' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.baseline_run || '42049198413' }}
+          name: Xiayuluo-Windows
+          path: ${{ runner.temp }}/baseline
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.candidate_run || '46444355225' }}
+          name: Xiayuluo-Windows-test
+          path: ${{ runner.temp }}/candidate
+      - name: Install then overinstall with an isolated test profile
+        shell: pwsh
+        run: |
+          python -m pip install -c requirements.lock -e .
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot prepare the overinstall check.' }
+          $previous = Join-Path $env:RUNNER_TEMP 'baseline/Xiayuluo-Setup.exe'
+          $candidate = Join-Path $env:RUNNER_TEMP 'candidate/Xiayuluo-Setup.exe'
+          $metadata = Get-Content -Raw (Join-Path $env:RUNNER_TEMP 'candidate/windows-test-verification.json') | ConvertFrom-Json
+          if ((Get-FileHash -Algorithm SHA256 $candidate).Hash.ToLowerInvariant() -ne $metadata.installer_sha256) {
+            throw 'The candidate installer does not match the verified artifact.'
+          }
+          $result = python -m tools.verify_windows_upgrade $previous $candidate --baseline-version $env:BASELINE_VERSION
+          if ($LASTEXITCODE -ne 0) { throw 'The Windows overinstall check failed.' }
+          $result | Set-Content -Encoding utf8 'windows-overinstall.json'
+          Write-Output "::notice title=Windows overinstall::$result"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Xiayuluo-Windows-overinstall
+          path: windows-overinstall.json
+          if-no-files-found: error
