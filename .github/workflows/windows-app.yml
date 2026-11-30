@@ -2,7 +2,7 @@ name: Build Windows desktop app
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'codex/xiayuluo-test-*']
   workflow_dispatch:
 
 concurrency:
@@ -26,7 +26,7 @@ jobs:
       - name: Install pinned app dependencies
         run: python -m pip install -c requirements.lock -e ".[app,desktop,control,voice,build,test]"
       - name: Validate backend and desktop lifecycle
-        run: python -m pytest -q --junitxml=windows-tests.xml tests/test_memory.py tests/test_api.py tests/test_config.py tests/test_tools.py tests/test_mouse.py tests/test_mouse_api.py tests/test_proactive.py tests/test_proactive_api.py tests/test_single_instance.py tests/test_desktop_app.py tests/test_bootstrap_windows.py tests/test_mobile.py tests/test_updates.py tests/test_offline_updates.py tests/test_update_ownership.py tests/test_training_storage.py tests/test_training_backup.py tests/test_training_api.py tests/test_training_updates.py tests/test_training_data_cli.py tests/test_packaged_smoke.py tests/test_codex_chat.py tests/test_voice.py tests/test_speech.py tests/test_speech_api.py tests/test_voice_consent.py tests/test_automation.py tests/test_ci_reports.py
+        run: python -m pytest -q --junitxml=windows-tests.xml tests/test_memory.py tests/test_api.py tests/test_config.py tests/test_tools.py tests/test_mouse.py tests/test_mouse_api.py tests/test_proactive.py tests/test_proactive_api.py tests/test_single_instance.py tests/test_desktop_app.py tests/test_bootstrap_windows.py tests/test_mobile.py tests/test_updates.py tests/test_offline_updates.py tests/test_update_ownership.py tests/test_training_storage.py tests/test_training_backup.py tests/test_training_api.py tests/test_training_updates.py tests/test_training_data_cli.py tests/test_packaged_smoke.py tests/test_codex_chat.py tests/test_voice.py tests/test_voice_audio.py tests/test_speech.py tests/test_speech_api.py tests/test_voice_consent.py tests/test_automation.py tests/test_ci_reports.py
       - name: Report exact Windows test failures
         if: failure()
         run: python tools/report_ci_tests.py windows-tests.xml
@@ -42,10 +42,38 @@ jobs:
         run: python tools/run_ci_command.py python -m pytest -q tests/test_online_update_completion.py tests/test_update_startup_gate.py tests/test_release_publish_validation.py tests/test_release_android.py tests/test_android_build.py tests/test_release_checks.py
       - name: Build desktop app
         run: python tools/run_ci_command.py python tools/build_desktop.py --installer
+      - name: Install and verify the test installer
+        shell: pwsh
+        run: |
+          $installer = (Get-Item 'dist/desktop/Xiayuluo-Setup.exe').FullName
+          $target = Join-Path $env:RUNNER_TEMP 'Xiayuluo test installation'
+          $process = Start-Process -FilePath $installer -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS', "/DIR=`"$target`"") -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Test installer returned $($process.ExitCode)" }
+          $app = Join-Path $target 'Xiayuluo.exe'
+          $version = python -c 'from assistant import __version__; print(__version__)'
+          python -c 'import sys; from tools.smoke_windows_app import smoke; print(smoke([sys.argv[1]], sys.argv[2]))' $app $version
+          if ($LASTEXITCODE -ne 0) { throw 'Installed executable failed its startup check.' }
+          $setupSignature = (Get-AuthenticodeSignature $installer).Status.ToString()
+          $appSignature = (Get-AuthenticodeSignature $app).Status.ToString()
+          $testSignatureStates = @('Valid', 'NotSigned')
+          if ($setupSignature -notin $testSignatureStates -or $appSignature -notin $testSignatureStates) {
+            throw "Authenticode verification failed: installer=$setupSignature app=$appSignature"
+          }
+          Copy-Item 'windows-tests.xml' 'dist/desktop/windows-tests.xml'
+          @{
+            version = $version
+            channel = 'test'
+            installer_sha256 = (Get-FileHash -Algorithm SHA256 $installer).Hash.ToLowerInvariant()
+            installer_authenticode = $setupSignature
+            executable_authenticode = $appSignature
+            installed_backend = 'passed'
+          } | ConvertTo-Json | Tee-Object -FilePath 'dist/desktop/windows-test-verification.json'
       - uses: actions/upload-artifact@v4
         with:
-          name: Xiayuluo-Windows
+          name: Xiayuluo-Windows-test
           path: |
             dist/desktop/Xiayuluo-Windows.zip
             dist/desktop/Xiayuluo-Setup.exe
+            dist/desktop/windows-test-verification.json
+            dist/desktop/windows-tests.xml
           if-no-files-found: error
