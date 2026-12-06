@@ -28,7 +28,6 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - uses: android-actions/setup-android@v3
       - name: Prepare the Android source and offline voice model
         run: |
           set -eo pipefail
@@ -53,13 +52,24 @@ jobs:
       - name: Prepare the SDK and NDK required by the generated app
         run: |
           set -eo pipefail
-          sdkmanager --list > "$RUNNER_TEMP/android-sdk-list.txt"
-          if grep -qE '^ *platforms;android-37 *\|' "$RUNNER_TEMP/android-sdk-list.txt"; then
-            platform='platforms;android-37'
-          else
-            platform='platforms;android-37.0'
+          if [[ ! -f "$ANDROID_HOME/platforms/android-37/android.jar" && ! -f "$ANDROID_HOME/platforms/android-37.0/android.jar" ]]; then
+            echo '::error title=Android SDK::The runner image has no Android 37 platform.'
+            exit 1
           fi
-          sdkmanager "$platform" 'build-tools;37.0.0' 'ndk;27.1.12297006' 'cmake;3.22.1'
+          if [[ ! -x "$ANDROID_HOME/build-tools/37.0.0/aapt2" ]]; then
+            echo '::error title=Android SDK::The runner image has no build-tools 37.0.0.'
+            exit 1
+          fi
+          manager=$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)
+          [[ -n "$manager" ]]
+          set +e
+          "$manager" --sdk_root="$ANDROID_HOME" 'ndk;27.1.12297006' 'cmake;3.22.1' 2>&1 | tee "$RUNNER_TEMP/android-sdk-install.log"
+          sdk_status=${PIPESTATUS[0]}
+          set -e
+          if [[ "$sdk_status" != 0 || ! -f "$ANDROID_HOME/ndk/27.1.12297006/source.properties" || ! -x "$ANDROID_HOME/cmake/3.22.1/bin/cmake" ]]; then
+            echo '::error title=Android SDK::The locked NDK or CMake could not be installed with the runner SDK manager.'
+            exit 1
+          fi
       - name: Compile the Android release classes without signing
         working-directory: mobile/android
         run: |
@@ -128,4 +138,5 @@ jobs:
           path: |
             ${{ runner.temp }}/android-native-verification.json
             ${{ runner.temp }}/android-native-gradle.log
+            ${{ runner.temp }}/android-sdk-install.log
           if-no-files-found: warn
