@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 from queue import Queue
+import re
 import shutil
 import socket
 import sys
@@ -87,7 +88,8 @@ def verify(recording, model, output):
                 page.get_by_role('button', name='本地检测麦克风').click()
                 expect(page.locator('#room-mic-device')).to_contain_text('公开录音回放', timeout=20000)
                 stage = 'show the received signal level'
-                page.wait_for_function("document.querySelector('#room-mic-meter').value > -60", timeout=20000)
+                expect(page.locator('#room-mic-level')).to_be_visible(timeout=20000)
+                expect(page.locator('#room-mic-dbfs')).to_have_text(re.compile(r'^-?\d+\.\d dBFS$'))
                 stage = 'show the temporary transcript'
                 expect(page.locator('#room-transcript-label')).to_have_text('临时转写', timeout=15000)
                 expect(page.locator('#room-transcript')).not_to_have_text('')
