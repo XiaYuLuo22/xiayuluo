@@ -1,0 +1,43 @@
+name: Verify room audio feedback with recorded Mandarin
+
+on:
+  push:
+    branches: ['codex/xiayuluo-room-replay-0.1.22']
+
+permissions:
+  contents: read
+
+jobs:
+  replay-room:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install pinned dependencies and the official Vosk model
+        run: |
+          python -m pip install -c requirements.lock -e '.[test,browser]' vosk==0.3.45
+          python tools/prepare_voice_model.py
+          if ! command -v google-chrome && ! command -v chromium; then
+            python -m playwright install chromium
+          fi
+      - name: Replay a pinned public Mandarin sample through the room
+        run: |
+          set -euo pipefail
+          model=sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17
+          work="$RUNNER_TEMP/room-replay"
+          mkdir -p "$work"
+          curl --fail --silent --show-error --location --max-time 150 --max-filesize 170000000 \
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/$model.tar.bz2" -o "$work/model.tar.bz2"
+          printf '%s  %s\n' '7d1efa2138a65b0b488df37f8b89e3d91a60676e416f515b952358d83dfd347e' "$work/model.tar.bz2" | sha256sum -c -
+          tar -xOf "$work/model.tar.bz2" "$model/test_wavs/zh.wav" > "$work/public-mandarin.wav"
+          python -m tools.verify_room_replay "$work/public-mandarin.wav" assistant/voice-model "$work"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Xiayuluo-Room-Replay
+          path: |
+            ${{ runner.temp }}/room-replay/room-replay.json
+            ${{ runner.temp }}/room-replay/room-replay.png
+          if-no-files-found: error
