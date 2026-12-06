@@ -14,10 +14,24 @@ from assistant.training_storage import AREAS, TrainingStorage
 from tools.smoke_windows_app import smoke
 
 
-def install(installer, program_dir, training):
+def trace(message):
+    print(f'::notice title=Overinstall stage::{message}', file=sys.stderr, flush=True)
+
+
+def install(installer, program_dir, training, pack):
     env = dict(os.environ, ASSISTANT_TRAINING_DIR=str(training))
-    subprocess.run([str(installer.resolve()), '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART',
-                   '/NOICONS', f'/DIR={program_dir}'], check=True, timeout=180, env=env)
+    log = program_dir.parent / f'setup-{pack}.log'
+    trace(f'Install {pack} package')
+    try:
+        subprocess.run([str(installer.resolve()), '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART',
+                       '/NOICONS', f'/DIR={program_dir}', f'/LOG={log}'], check=True, timeout=180, env=env)
+    except (subprocess.SubprocessError, OSError) as error:
+        detail = ''
+        if log.is_file():
+            with log.open('rb') as stream:
+                stream.seek(max(0, log.stat().st_size - 1800))
+                detail = ' '.join(stream.read(1800).decode('utf-8', errors='replace').split())
+        raise RuntimeError(f'Install {pack} package: {type(error).__name__}. {detail}') from error
 
 
 def verify(old, new, baseline):
@@ -34,7 +48,7 @@ def verify(old, new, baseline):
             asset.write_bytes(asset.parent.name.encode())
         before = [hashlib.sha256(asset.read_bytes()).hexdigest() for asset in assets]
 
-        install(old, program, training)
+        install(old, program, training, 'baseline')
         memory = MemoryStore(user_data / 'memory.sqlite3')
         try:
             session = memory.create_session()['id']
@@ -55,8 +69,10 @@ def verify(old, new, baseline):
                 raise RuntimeError('A package did not read the original conversation and saved memories.')
 
         command = [str(program / 'Xiayuluo.exe')]
+        trace('Start and inspect the installed baseline')
         smoke(command, baseline, data_dir=user_data, training_dir=training, check=check)
-        install(new, program, training)
+        install(new, program, training, 'candidate')
+        trace('Start and inspect the installed candidate')
         smoke(command, __version__, data_dir=user_data, training_dir=training, check=check)
         if [hashlib.sha256(asset.read_bytes()).hexdigest() for asset in assets] != before:
             raise RuntimeError('A package modified the training fixtures.')
@@ -71,7 +87,13 @@ def main():
     parser.add_argument('candidate', type=Path)
     parser.add_argument('--baseline-version', required=True)
     args = parser.parse_args()
-    print(json.dumps(verify(args.baseline, args.candidate, args.baseline_version)))
+    try:
+        result = verify(args.baseline, args.candidate, args.baseline_version)
+    except Exception as error:
+        message = ' '.join(str(error).split())[:1600].replace('%', '%25')
+        print(f'::error title=Windows overinstall failed::{message}', file=sys.stderr, flush=True)
+        raise
+    print(json.dumps(result))
 
 
 if __name__ == '__main__':

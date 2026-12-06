@@ -34,6 +34,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Install the verifier's HTTP client
+        run: python -m pip install -c requirements.lock httpx
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
@@ -49,8 +51,6 @@ jobs:
       - name: Install then overinstall with an isolated test profile
         shell: pwsh
         run: |
-          python -m pip install -c requirements.lock -e .
-          if ($LASTEXITCODE -ne 0) { throw 'Cannot prepare the overinstall check.' }
           $previous = Join-Path $env:RUNNER_TEMP 'baseline/Xiayuluo-Setup.exe'
           $candidate = Join-Path $env:RUNNER_TEMP 'candidate/Xiayuluo-Setup.exe'
           $metadata = Get-Content -Raw (Join-Path $env:RUNNER_TEMP 'candidate/windows-test-verification.json') | ConvertFrom-Json
