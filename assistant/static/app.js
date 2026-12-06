@@ -407,7 +407,7 @@ let voiceInfo = null;
 function renderRoomVoice(info) {
   voiceInfo = info;
   const indicator = $('#room-voice-status');
-  const labels = { starting: '正在开启语音', thinking: '正在准备语音回复', speaking: '正在朗读', approval: '语音请求待确认' };
+  const labels = { starting: '正在开启语音', thinking: '正在准备语音回复', speaking: '正在朗读', approval: '语音请求待确认', off: '正在停止监听' };
   const label = !info ? '语音状态未核实' : info.phase === 'error' ? '语音需检查'
     : info.running ? labels[info.phase] || (info.diagnostic ? '麦克风检测中' : info.phase === 'listening' ? '正在监听' : '语音运行中')
     : info.available ? '麦克风未开启' : '本机语音暂不可用';
@@ -415,6 +415,40 @@ function renderRoomVoice(info) {
   indicator.dataset.state = !info || info.phase === 'error' ? 'attention' : info.running ? 'active' : 'idle';
   indicator.title = info?.message || info?.reason || indicator.textContent;
   $('#room-voice-action').textContent = voiceRunning ? '停止监听' : info?.available ? '开启语音' : '语音设置';
+}
+
+function renderVoiceCapture(info) {
+  const { device, frames, level_dbfs: level, peak_dbfs: peak, partial, last_text: last } = info?.capture || {};
+  const input = device ? `${device.name} · ${device.host} · ${device.sample_rate} Hz / ${device.channels} 声道` : '';
+  const hasLevel = Number.isFinite(level);
+  const levelText = hasLevel ? `${level.toFixed(1)} dBFS` : '';
+  $('#voice-active-input').textContent = input || '尚未打开';
+  $('#voice-meter').value = hasLevel ? level : -90;
+  $('#voice-level').textContent = levelText || '—';
+  $('#voice-frames').textContent = frames && Number.isFinite(peak) ? `${frames} 帧 · 峰值 ${peak.toFixed(1)} dBFS` : '尚未收到有效音频帧';
+  $('#voice-partial').textContent = partial || '—';
+  $('#voice-last').textContent = last || '—';
+
+  const canDiagnose = !!info?.available && !info.running;
+  const active = !!info?.running && info.phase !== 'off' && info.phase !== 'error';
+  const listening = active && info.phase === 'listening';
+  const showLevel = listening && hasLevel;
+  const problem = info?.phase === 'error' ? info.message || info.reason : '';
+  const note = problem || (active && !device ? '等待麦克风打开' : listening && !hasLevel ? '等待有效音频' : active && !listening ? '收音已暂停' : '');
+  const draft = listening ? partial : '';
+  const transcript = active ? draft || last || '' : '';
+  $('#room-microphone').hidden = !(canDiagnose || active || problem);
+  $('#room-voice-diagnose').hidden = !canDiagnose;
+  $('#room-mic-device').hidden = !(active && input);
+  $('#room-mic-device').textContent = active ? input : '';
+  $('#room-mic-level').hidden = !showLevel;
+  $('#room-mic-meter').value = showLevel ? level : -90;
+  $('#room-mic-dbfs').textContent = showLevel ? levelText : '';
+  $('#room-mic-note').hidden = !note;
+  $('#room-mic-note').textContent = note;
+  $('#room-transcription').hidden = !transcript;
+  $('#room-transcript-label').textContent = draft ? '临时转写' : '最近转写';
+  $('#room-transcript').textContent = transcript;
 }
 
 async function refreshVoiceInputs() {
@@ -461,18 +495,13 @@ async function refreshVoice() {
     $('#voice-stop').disabled = !info.running;
     $('#voice-input-controls').hidden = !info.capture;
     $('#voice-input').disabled = !voiceInputsReady || voiceRunning || voiceChangingInput;
-    const { device, frames, level_dbfs: level, peak_dbfs: peak, partial, last_text: last } = info.capture || {};
-    $('#voice-active-input').textContent = device ? `${device.name} · ${device.host} · ${device.sample_rate} Hz / ${device.channels} 声道` : '尚未打开';
-    $('#voice-meter').value = Number.isFinite(level) ? level : -90;
-    $('#voice-level').textContent = Number.isFinite(level) ? `${level.toFixed(1)} dBFS` : '—';
-    $('#voice-frames').textContent = frames && Number.isFinite(peak) ? `${frames} 帧 · 峰值 ${peak.toFixed(1)} dBFS` : '尚未收到有效音频帧';
-    $('#voice-partial').textContent = partial || '—';
-    $('#voice-last').textContent = last || '—';
+    renderVoiceCapture(info);
     voiceSession = info.session_id || null;
     $('#voice-session').hidden = !voiceSession;
   } catch {
     $('#voice-status').textContent = '无法读取语音状态，请重新打开 App。';
     renderRoomVoice(null);
+    renderVoiceCapture(null);
   }
   finally { voicePolling = false; }
 }
@@ -482,9 +511,11 @@ $('#voice-input').addEventListener('change', guarded(async () => {
   try { await post('/api/voice/input', { device: input.value || null }); }
   finally { voiceChangingInput = false; await refreshVoiceInputs(); }
 }));
-$('#voice-diagnose').addEventListener('click', guarded(async () => {
+async function diagnoseVoice() {
   await post('/api/voice/start', { confirm: true, diagnostic: true }); await refreshVoice();
-}));
+}
+$('#voice-diagnose').addEventListener('click', guarded(diagnoseVoice));
+$('#room-voice-diagnose').addEventListener('click', guarded(diagnoseVoice));
 async function startVoice() {
   if (!approveLocally('开启本地麦克风语音对话，并授权本次语音会话的 Codex 只读问答？\n开启后不用先叫名字，识别到的话会发送给 Codex；旁人或电视的声音也可能被识别，请留意环境并随时停止。最小化后仍运行，可能增加耗电。只发送识别文字、近期上下文和相关记忆，不上传或保存环境录音，不使用付费 API。编程、鼠标和记忆操作不在语音授权内。停止即撤销，退出 App 即停止。')) return;
   await post('/api/voice/start', { confirm: true }); await refreshVoice();
@@ -1374,7 +1405,9 @@ guarded(async () => {
   void claimGreeting();
   void refreshVoice();
   setInterval(() => void refreshVoice(), 3000);
-  setInterval(() => { if (voiceRunning && !$('#view-settings').hidden && !document.hidden) void refreshVoice(); }, 350);
+  setInterval(() => {
+    if (voiceRunning && !document.hidden && (state.view === 'home' || state.view === 'settings')) void refreshVoice();
+  }, 350);
   void refreshSpeech();
   setInterval(() => void refreshSpeech(), 2000);
   await refreshStatus(); const sessions = await refreshSessions(); if (sessions.length) await loadSession(sessions[0].id, { navigate: false });

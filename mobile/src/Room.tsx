@@ -14,6 +14,7 @@ type RoomProps = {
   onDevices(): void;
   onMemory(): void;
   onTasks(): void;
+  onStartVoice?(): void;
   onStopVoice(): void;
   onStopSpeech(): void;
   onStopReply(): void;
@@ -26,9 +27,9 @@ const connectionLabels = {
 const roomImage = require('../assets/xiayuluo-room.webp');
 
 export function Room({ connection, voice, greeting, pendingTasks, replying, speaking,
-  onChat, onDevices, onMemory, onTasks, onStopVoice, onStopSpeech, onStopReply }: RoomProps) {
+  onChat, onDevices, onMemory, onTasks, onStartVoice, onStopVoice, onStopSpeech, onStopReply }: RoomProps) {
   const voiceActive = voice.status.running || voice.busy;
-  const voiceAction = voiceActive ? '停止监听' : connection === 'unpaired' ? '连接电脑' : '语音设置';
+  const voiceAction = voiceActive ? '停止监听' : onStartVoice ? '开启语音' : connection === 'unpaired' ? '连接电脑' : '语音设置';
 
   return <ScrollView contentContainerStyle={styles.room}>
     <View style={styles.stage}>
@@ -43,7 +44,7 @@ export function Room({ connection, voice, greeting, pendingTasks, replying, spea
         <Text style={styles.title} accessibilityRole="header">夏鱼洛</Text>
         {!!greeting && <Text accessibilityLiveRegion="polite" style={styles.greeting}>{greeting}</Text>}
         <View style={styles.actions}>
-          <Pressable accessibilityRole="button" style={styles.primary} onPress={voiceActive ? onStopVoice : onDevices}>
+          <Pressable accessibilityRole="button" style={styles.primary} onPress={voiceActive ? onStopVoice : onStartVoice ?? onDevices}>
             <Text style={styles.primaryText}>{voiceAction}</Text>
           </Pressable>
           <Pressable accessibilityRole="button" style={styles.secondary} onPress={onChat}>

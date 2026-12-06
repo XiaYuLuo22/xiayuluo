@@ -4,7 +4,7 @@ Windows 优先的个人测试 App：独立窗口、日常对话、Codex 编程�
 
 ## 当前开发状态
 
-当前源码 **0.1.21 / Android versionCode 22**。Windows 和 Android 启动进入夏鱼洛的房间，从房间可管理语音、查看设备状态或进入文字聊天。Windows 支持选择麦克风、检测输入、查看电平和临时转写。日常对话默认使用官方 Codex 的 ChatGPT 登录。测试包以实际 Actions 构建及校验结果为准，正式签名更新以 GitHub Releases 为准。
+当前源码 **0.1.22 / Android versionCode 23**。双端启动进入夏鱼洛的房间，可从房间使用语音或进入文字聊天。Windows 可以从房间本地检测麦克风，查看实际设备、电平和临时转写。日常对话默认使用官方 Codex 的 ChatGPT 登录。测试包以实际 Actions 构建及校验结果为准，正式签名更新以 GitHub Releases 为准。
 
 | 能力 | 当前范围 |
 | --- | --- |

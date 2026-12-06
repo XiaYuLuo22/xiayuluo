@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { AppState, NativeModules, PermissionsAndroid, Platform, type Permission } from 'react-native';
+import { Alert, AppState, NativeModules, PermissionsAndroid, Platform, type Permission } from 'react-native';
 import type { Connection } from './client';
 import { VoiceAutostart } from './voiceAutostart';
 
@@ -97,10 +97,16 @@ export function useVoice(connection: Connection | null, ready: boolean, online: 
     if (supported && native) await native.stop();
     if (alive.current) { setError('本次已停止监听，不会因切换页面或返回前台自动重启；可手动开启。'); await refresh(); }
   }
+  function requestStart(automatic: boolean) {
+    if (automatic) { void start(); return; }
+    Alert.alert('开启免唤醒语音与只读问答授权？',
+      '持续使用麦克风并显示常驻通知，可能增加耗电。监听期间识别完成的语句会经已配对电脑，连同近期上下文和相关记忆发送到官方 Codex CLI，不使用付费 API。识别在本地完成，不保存或上传环境录音。周围人说话也可能被识别。仅限只读问答，停止即撤销授权。',
+      [{ text: '取消', style: 'cancel' }, { text: '同意并开启', onPress: () => void start() }]);
+  }
   async function powerSettings() { if (native && supported) await native.openPowerSettings(); }
   const message = error || (ready && !connection ? '请先配对电脑；本次打开会在配对并在线后自动尝试免唤醒语音对话。' : status.message);
   return { status: { ...status, message }, busy, supported, canStart: supported && !!connection && status.available,
-    start: () => start(false), stop, powerSettings };
+    requestStart, stop, powerSettings };
 }
 
 export type VoiceController = ReturnType<typeof useVoice>;

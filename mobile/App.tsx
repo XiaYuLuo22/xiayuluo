@@ -206,6 +206,7 @@ function Home() {
     {tab === 'home' && <Room connection={!ready ? 'checking' : !connection ? 'unpaired' : online ? 'online' : 'offline'}
       voice={voice} greeting={greeting} pendingTasks={tasks.length} replying={busy && !!controller.current} speaking={speech.speaking}
       onChat={() => setTab('chat')} onDevices={() => setTab('devices')} onMemory={() => setTab('memory')} onTasks={() => setTab('tasks')}
+      onStartVoice={online && workspace && !busy && voice.canStart ? () => voice.requestStart(automatic) : undefined}
       onStopVoice={stopVoice} onStopSpeech={() => void speech.stop()} onStopReply={stopReply} />}
     {tab === 'chat' && <KeyboardAvoidingView style={s.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <FlatList ref={list} data={messages} keyExtractor={item => String(item.id)} contentContainerStyle={s.chatList}

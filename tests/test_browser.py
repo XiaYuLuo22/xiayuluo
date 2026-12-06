@@ -182,6 +182,59 @@ def test_room_voice_uses_confirmed_microphone_state_and_existing_permission_prom
     assert calls == [{'confirm': True}, 'stop']
 
 
+def test_room_microphone_feedback_follows_local_detection_and_clears_after_stop(room_page, browser_app):
+    page = room_page
+    _, app = browser_app
+    calls = []
+    capture = {'device': {'name': 'USB 麦克风', 'host': 'WASAPI', 'sample_rate': 48000, 'channels': 2}, 'frames': 0}
+    info = {'available': True, 'running': False, 'phase': 'off', 'message': '麦克风未开启'}
+    page.route('**/api/voice', lambda route: route.fulfill(json=info))
+
+    def start(route):
+        calls.append(route.request.post_data_json)
+        info.update(running=True, phase='listening', diagnostic=True, capture=capture)
+        route.fulfill(json=info)
+
+    def stop(route):
+        calls.append('stop')
+        info.update(running=False, phase='off')
+        route.fulfill(json={'stopped': True})
+
+    page.route('**/api/voice/start', start)
+    page.route('**/api/voice/stop', stop)
+    page.reload()
+    meter = page.locator('#room-mic-meter')
+    transcript = page.locator('#room-transcript')
+    playwright_api.expect(meter).to_be_hidden()
+    page.get_by_role('button', name='本地检测麦克风').click()
+    playwright_api.expect(page.locator('#room-voice-status')).to_have_text('麦克风检测中')
+    playwright_api.expect(page.locator('#room-mic-device')).to_have_text('USB 麦克风 · WASAPI · 48000 Hz / 2 声道')
+    playwright_api.expect(page.locator('#room-mic-note')).to_have_text('等待有效音频')
+    playwright_api.expect(meter).to_be_hidden()
+
+    capture.update(frames=12, level_dbfs=-23.4, partial='夏鱼洛，打开 <E 盘>')
+    playwright_api.expect(meter).to_be_visible(timeout=2000)
+    playwright_api.expect(meter).to_have_js_property('value', -23.4)
+    playwright_api.expect(page.locator('#room-mic-dbfs')).to_have_text('-23.4 dBFS')
+    playwright_api.expect(transcript).to_have_text('夏鱼洛，打开 <E 盘>')
+    playwright_api.expect(page.locator('#room-transcript-label')).to_have_text('临时转写')
+
+    info['phase'] = 'speaking'
+    capture['last_text'] = '夏鱼洛，打开 E 盘'
+    playwright_api.expect(meter).to_be_hidden()
+    playwright_api.expect(page.locator('#room-mic-note')).to_have_text('收音已暂停')
+    playwright_api.expect(page.locator('#room-transcript-label')).to_have_text('最近转写')
+    playwright_api.expect(transcript).to_have_text('夏鱼洛，打开 E 盘')
+
+    page.locator('#room-voice-action').click()
+    playwright_api.expect(page.locator('#room-transcription')).to_be_hidden()
+    playwright_api.expect(transcript).to_have_text('')
+    playwright_api.expect(page.locator('#room-mic-device')).to_be_hidden()
+    playwright_api.expect(page.get_by_role('button', name='本地检测麦克风')).to_be_visible()
+    assert calls == [{'confirm': True, 'diagnostic': True}, 'stop']
+    assert not app.state.model_requests
+
+
 def test_browser_streaming_memory_and_mobile_layout(page):
     page.locator('[data-view="memory"]').click()
     page.locator('#add-memory').click()

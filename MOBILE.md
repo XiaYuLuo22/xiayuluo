@@ -2,7 +2,7 @@
 
 ## 当前范围
 
-`mobile/` 是 Expo / React Native 源码，Android、iOS 共用界面与协议。当前源码 **0.1.21 / Android versionCode 22**，启动进入房间，通过「文字聊天」打开会话。最近构建的安卓包为 **0.1.12 / code13**，安装、大小及校验见 [ANDROID_INSTALL.md](ANDROID_INSTALL.md)。
+`mobile/` 是 Expo / React Native 源码，Android、iOS 共用界面与协议。当前源码 **0.1.22 / Android versionCode 23**，启动进入房间。电脑在线且语音就绪时，从房间可开启语音。最近构建的安卓包为 **0.1.12 / code13**，安装、大小及校验见 [ANDROID_INSTALL.md](ANDROID_INSTALL.md)。
 
 主聊天采用电脑主机模式：手机经 HTTPS配对访问同一份会话/四级记忆，Codex在电脑指定项目执行。开发者模式是同一本机服务的界面，不是跨主机数据库自动合并。电脑须开机、不休眠、联网且服务运行；同连 Wi-Fi或只装 APK不会自动连接。
 
