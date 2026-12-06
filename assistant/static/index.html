@@ -7,19 +7,21 @@
   <title>夏鱼洛 · 你的日常助手</title>
   <link rel="stylesheet" href="/static/style.css">
   <link rel="stylesheet" href="/static/chat-app.css">
+  <link rel="stylesheet" href="/static/room.css">
   <script src="/static/vendor/marked.js" defer></script>
   <script src="/static/vendor/dompurify.js" defer></script>
   <script src="/static/debug.js" defer></script>
   <script src="/static/app.js" defer></script>
 </head>
-<body class="inspector-closed">
+<body class="inspector-closed room-open">
   <div class="app-shell">
     <aside class="sidebar">
-      <a class="brand" href="/" aria-label="夏鱼洛助手首页"><span class="brand-symbol">✦</span><span>夏鱼洛<span class="brand-en">XIAYULUO</span></span></a>
+      <a class="brand" id="brand-home" href="/" aria-label="夏鱼洛首页"><span class="brand-symbol">✦</span><span>夏鱼洛<span class="brand-en">XIAYULUO</span></span></a>
       <button id="new-chat" class="new-chat"><span>＋</span> 新建会话 <kbd>Ctrl K</kbd></button>
       <div class="nav-label">我的助手</div>
       <nav aria-label="主导航">
-        <button class="nav-item active" data-view="chat" title="聊天"><span class="nav-icon">◌</span><span>聊天</span></button>
+        <button class="nav-item active" data-view="home" title="房间" aria-current="page"><span class="nav-icon" aria-hidden="true">⌂</span><span>房间</span></button>
+        <button class="nav-item" data-view="chat" title="聊天"><span class="nav-icon">◌</span><span>聊天</span></button>
         <button class="nav-item" data-view="memory" title="记忆"><span class="nav-icon">▦</span><span>记忆</span></button>
         <button class="nav-item" data-view="plugins" title="工具箱"><span class="nav-icon">◇</span><span>工具箱</span></button>
         <button class="nav-item" data-view="tasks" title="待确认任务"><span class="nav-icon">☑</span><span>待确认任务</span></button>
@@ -38,11 +40,46 @@
 
     <main class="main">
       <header class="topbar">
-        <div class="breadcrumb"><span class="app-wordmark">夏鱼洛</span><strong id="view-title">聊天</strong></div>
+        <div class="breadcrumb"><span class="app-wordmark">夏鱼洛</span><strong id="view-title">房间</strong></div>
         <div class="top-status"><span class="status-dot" id="model-dot"></span><span id="model-status">连接中…</span><button id="update-available" class="icon-button" aria-label="查看可用更新" hidden>↑ 更新</button><button id="voice-indicator" class="icon-button" aria-label="查看语音状态" title="正在读取语音状态">◌</button><button id="toggle-inspector" class="icon-button developer-only" aria-label="切换检查面板" aria-expanded="false">◫ <span>Inspector</span></button></div>
       </header>
 
-      <section id="view-chat" class="view chat-view">
+      <section id="view-home" class="view room-view" aria-labelledby="room-title">
+        <div class="room-layout">
+          <div class="room-grid">
+            <div class="room-stage">
+              <img class="room-art" src="/static/xiayuluo-room.webp" width="1536" height="1024" alt="" fetchpriority="high">
+              <div class="room-stage-copy">
+                <p class="room-presence" id="room-voice-status" role="status" data-state="idle">正在核实语音状态</p>
+                <h1 id="room-title">夏鱼洛</h1>
+                <div class="room-actions">
+                  <button id="room-voice-action" class="room-primary" type="button">语音设置</button>
+                  <button id="room-chat" class="room-ghost" type="button">文字聊天 <span aria-hidden="true">↗</span></button>
+                  <button id="room-stop-reply" class="room-ghost" type="button" hidden>停止回复</button>
+                </div>
+              </div>
+            </div>
+            <section class="room-panel" aria-labelledby="room-panel-title">
+              <h2 id="room-panel-title">当前状态</h2>
+              <dl class="room-status-list">
+                <div><dt>对话连接</dt><dd id="room-model-status">正在读取</dd></div>
+                <div><dt>回复朗读</dt><dd><span id="room-speech-status">正在读取</span><button id="room-stop-speaking" class="room-text-button" type="button" hidden>停止朗读</button></dd></div>
+                <div><dt>主动建议</dt><dd><span id="room-proactive-status">正在读取</span><button id="room-stop-proactive" class="room-text-button" type="button" hidden>关闭建议</button></dd></div>
+              </dl>
+              <button id="room-stop-local" class="room-text-button" type="button" hidden>停止本地任务</button>
+              <button class="room-settings" data-open="settings" type="button">打开设置 <span aria-hidden="true">↗</span></button>
+            </section>
+          </div>
+          <div id="room-notice-slot"><section id="assistant-notices" class="assistant-notices" aria-label="夏鱼洛的即时提醒" aria-live="polite" aria-relevant="additions" hidden></section></div>
+          <div class="room-shortcuts" aria-label="常用入口">
+            <button data-open="memory" type="button"><span class="room-shortcut-icon" aria-hidden="true">▦</span><span>记忆</span><span class="room-arrow" aria-hidden="true">↗</span></button>
+            <button data-open="tasks" type="button"><span class="room-shortcut-icon" aria-hidden="true">✓</span><span>待确认任务 <small id="room-task-count" hidden></small></span><span class="room-arrow" aria-hidden="true">↗</span></button>
+            <button data-open="devices" type="button"><span class="room-shortcut-icon" aria-hidden="true">⌁</span><span>设备与同步</span><span class="room-arrow" aria-hidden="true">↗</span></button>
+          </div>
+        </div>
+      </section>
+
+      <section id="view-chat" class="view chat-view" hidden>
         <div class="workspace-heading developer-only"><div><span class="eyebrow">PLAYGROUND</span><h1>对话调试</h1></div><div class="workspace-route"><span id="route-label">POST /api/chat</span><small id="current-session">session: —</small></div></div>
         <div class="run-metrics developer-only" aria-label="本轮运行指标">
           <div><span>运行状态</span><strong id="metric-state" class="run-state" data-state="idle">IDLE</strong></div>
@@ -65,7 +102,6 @@
             </div>
             <button id="connection-hint" class="connection-hint" data-open="settings" hidden>连接对话模型，开始第一次聊天 <span>去设置 →</span></button>
           </div>
-          <section id="assistant-notices" class="assistant-notices" aria-label="夏鱼洛的即时提醒" aria-live="polite" aria-relevant="additions" hidden></section>
           <div id="messages" class="messages" aria-live="polite" aria-relevant="additions"></div>
         </div>
         <div class="composer-wrap">

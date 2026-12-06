@@ -2,7 +2,7 @@
 
 ## 当前范围
 
-`mobile/` 是 Expo / React Native源码，Android、iOS共用界面与协议，不是手机 ChatGPT客户端或桌面网站封装。当前源码 **0.1.20 / Android versionCode 21**；最近实际安卓包仍为 **0.1.12 / code13**，安装、大小及校验集中在 [ANDROID_INSTALL.md](ANDROID_INSTALL.md)。没有新 APK、iOS IPA或真机验收。
+`mobile/` 是 Expo / React Native 源码，Android、iOS 共用界面与协议。当前源码 **0.1.21 / Android versionCode 22**，启动进入房间，通过「文字聊天」打开会话。最近构建的安卓包为 **0.1.12 / code13**，安装、大小及校验见 [ANDROID_INSTALL.md](ANDROID_INSTALL.md)。
 
 主聊天采用电脑主机模式：手机经 HTTPS配对访问同一份会话/四级记忆，Codex在电脑指定项目执行。开发者模式是同一本机服务的界面，不是跨主机数据库自动合并。电脑须开机、不休眠、联网且服务运行；同连 Wi-Fi或只装 APK不会自动连接。
 

@@ -8,14 +8,15 @@ import { CloudPanel } from './src/CloudPanel';
 import { VoiceCard } from './src/VoiceCard';
 import { SpeechSettings } from './src/SpeechSettings';
 import { SettingsDetails } from './src/SettingsDetails';
+import { Room } from './src/Room';
 import { useVoice } from './src/voice';
 import { useReplySpeech } from './src/speech';
 import { StartupGreeting } from './src/startupGreeting';
 import { Client, loadConnection, pairDevice, saveConnection, type Action, type Connection,
   type Memory, type Message, type Session, type Workspace } from './src/client';
 
-type Tab = 'chat' | 'memory' | 'tasks' | 'devices';
-const tabs: [Tab, string, string][] = [['chat', '◌', '聊天'], ['memory', '▦', '记忆'], ['tasks', '◇', '任务'], ['devices', '⌁', '设备']];
+type Tab = 'home' | 'chat' | 'memory' | 'tasks' | 'devices';
+const tabs: [Tab, string, string][] = [['home', '⌂', '房间'], ['chat', '◌', '聊天'], ['memory', '▦', '记忆'], ['tasks', '◇', '任务'], ['devices', '⌁', '设备']];
 const tiers = [['temporary', '临时性'], ['first', '一级'], ['second', '二级'], ['permanent', '永久']];
 const errorText = (error: unknown) => error instanceof Error ? error.message : '连接失败，请检查电脑和网络。';
 
@@ -23,7 +24,7 @@ export default function App() {
   return <SafeAreaProvider><StatusBar style="dark" /><Home /></SafeAreaProvider>;
 }
 function Home() {
-  const [tab, setTab] = useState<Tab>('chat');
+  const [tab, setTab] = useState<Tab>('home');
   const [connection, setConnection] = useState<Connection | null>(null);
   const [ready, setReady] = useState(false);
   const [online, setOnline] = useState(false);
@@ -54,9 +55,9 @@ function Home() {
   const automatic = workspace?.approvals !== 'desktop-only';
   const voice = useVoice(connection, ready, online);
   const speech = useReplySpeech(!!connection, online);
+  const greetingVisible = !history && (tab === 'home' || tab === 'chat');
   const greetingEligible = useRef(false);
-  greetingEligible.current = ready && !!connection && online && foreground && tab === 'chat' &&
-    !history && !busy && !draft.trim();
+  greetingEligible.current = ready && !!connection && online && foreground && greetingVisible && !busy && !draft.trim();
 
   useEffect(() => {
     let alive = true;
@@ -69,7 +70,7 @@ function Home() {
 
   useEffect(() => {
     const text = greetingGate.current.take({ ready, connected: !!connection, online, foreground,
-      visible: tab === 'chat' && !history, idle: !busy && !draft.trim(),
+      visible: greetingVisible, idle: !busy && !draft.trim(),
       speechReady: !speech.supported || !!speech.error ||
         (speech.known && (!speech.status.enabled || speech.status.ready !== false)) });
     if (!text) return;
@@ -81,7 +82,7 @@ function Home() {
       if (!greetingEligible.current || AppState.currentState !== 'active') return;
       await speech.completeTurn(turn, text, { mode: 'chat', complete: true, pending: false, aborted: false });
     })();
-  }, [ready, connection, online, foreground, tab, history, busy, draft, speech.supported, speech.known,
+  }, [ready, connection, online, foreground, greetingVisible, busy, draft, speech.supported, speech.known,
     speech.error, speech.status.enabled, speech.status.ready]);
 
   // The computer is authoritative. Poll only while foregrounded and not streaming;
@@ -117,7 +118,7 @@ function Home() {
     try {
       await speech.stop();
       const value = await pairDevice(url.trim(), code.trim(), name.trim() || '我的手机');
-      await saveConnection(value); setConnection(value); setCode(''); setNotice('配对成功，会话和记忆由电脑统一管理。'); setTab('chat');
+      await saveConnection(value); setConnection(value); setCode(''); setNotice('配对成功，会话和记忆由电脑统一管理。'); setTab('home');
     } catch (error) { setNotice(errorText(error)); }
     finally { setBusy(false); }
   }
@@ -169,6 +170,7 @@ function Home() {
     } finally { controller.current = null; setBusy(false); }
   }
   function stopReply() { controller.current?.abort(); void speech.stop(); }
+  function stopVoice() { void voice.stop().catch(error => setNotice(errorText(error))); }
   function selectSession(id: string | null) {
     void speech.stop(); setGreeting(null); setSelected(id); setMessages([]); setTab('chat');
   }
@@ -190,16 +192,21 @@ function Home() {
 
   return <SafeAreaView style={s.safe} edges={['top', 'bottom']}>
     <View style={s.header}>
-      <Pressable accessibilityLabel="会话历史" onPress={() => setHistory(true)} disabled={busy}><Text style={s.headerIcon}>☰</Text></Pressable>
+      {tab === 'chat' && <Pressable accessibilityRole="button" accessibilityLabel="会话历史" onPress={() => setHistory(true)} disabled={busy}><Text style={s.headerIcon}>☰</Text></Pressable>}
       <View style={s.headerBrand}><Text style={s.brand}>夏鱼洛</Text><Text style={s.subtle}>{tabs.find(item => item[0] === tab)?.[2]}</Text></View>
-      <Pressable accessibilityLabel="新建对话" disabled={busy} onPress={() => selectSession(null)}><Text style={s.headerIcon}>＋</Text></Pressable>
+      {tab === 'chat' && <Pressable accessibilityRole="button" accessibilityLabel="新建对话" disabled={busy} onPress={() => selectSession(null)}><Text style={s.headerIcon}>＋</Text></Pressable>}
+      {tab === 'home' && <Pressable accessibilityRole="button" accessibilityLabel="设置与设备" onPress={() => setTab('devices')}><Text style={s.headerIcon}>⚙︎</Text></Pressable>}
     </View>
-    <View style={s.connection}><View style={[s.dot, { backgroundColor: online ? '#408d68' : '#c4a66b' }]} />
+    {tab !== 'home' && <><View style={s.connection}><View style={[s.dot, { backgroundColor: online ? '#408d68' : '#c4a66b' }]} />
       <Text style={s.connectionText}>{connection ? online ? '已连接电脑 · 前台每 5 秒同步' : '电脑未连接 · 不会自动重发' : '本机未配对 · 连接你的电脑继续'}</Text></View>
     <View style={s.voiceStatus}><Pressable accessibilityLabel="语音监听状态" onPress={() => setTab('devices')} style={s.flex}>
       <Text numberOfLines={2} style={s.connectionText}>{voice.status.running ? '● 语音服务运行中 · ' : '○ 语音服务未运行 · '}{voice.status.message}</Text>
-    </Pressable>{(voice.status.running || voice.busy) && <Pressable accessibilityLabel="立即停止监听" onPress={() => void voice.stop().catch(error => setNotice(errorText(error)))}><Text style={s.mode}>停止监听</Text></Pressable>}</View>
+    </Pressable>{(voice.status.running || voice.busy) && <Pressable accessibilityLabel="立即停止监听" onPress={stopVoice}><Text style={s.mode}>停止监听</Text></Pressable>}</View></>}
     {!!notice && <Pressable accessibilityLabel="关闭提示" style={s.notice} onPress={() => setNotice('')}><Text style={s.noticeText}>{notice}　×</Text></Pressable>}
+    {tab === 'home' && <Room connection={!ready ? 'checking' : !connection ? 'unpaired' : online ? 'online' : 'offline'}
+      voice={voice} greeting={greeting} pendingTasks={tasks.length} replying={busy && !!controller.current} speaking={speech.speaking}
+      onChat={() => setTab('chat')} onDevices={() => setTab('devices')} onMemory={() => setTab('memory')} onTasks={() => setTab('tasks')}
+      onStopVoice={stopVoice} onStopSpeech={() => void speech.stop()} onStopReply={stopReply} />}
     {tab === 'chat' && <KeyboardAvoidingView style={s.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <FlatList ref={list} data={messages} keyExtractor={item => String(item.id)} contentContainerStyle={s.chatList}
         onContentSizeChange={() => list.current?.scrollToEnd({ animated: false })}

@@ -1,4 +1,4 @@
-export const STARTUP_GREETING = '你好，我是夏鱼洛。今天想聊些什么，或有什么需要我帮忙的吗？';
+export const STARTUP_GREETING = '你好，我是夏鱼洛。很高兴见到你。';
 
 /** A local welcome, not a conversation message or a microphone authorization. */
 export class StartupGreeting {

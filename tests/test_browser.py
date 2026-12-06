@@ -4,6 +4,7 @@ Install .[test,browser] and set ASSISTANT_BROWSER to your Chromium executable,
 or run `python -m playwright install chromium` for the Playwright-managed browser.
 """
 import asyncio
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -91,8 +92,8 @@ def browser_app(tmp_path):
     sock.close()
 
 
-@pytest.fixture
-def page(browser_app):
+@contextmanager
+def browser_room(browser_app):
     url, _ = browser_app
     with playwright_api.sync_playwright() as playwright:
         executable = os.getenv('ASSISTANT_BROWSER') or shutil.which('chromium') or shutil.which('google-chrome')
@@ -105,6 +106,80 @@ def page(browser_app):
         yield page
         assert not errors, errors
         browser.close()
+
+
+@pytest.fixture
+def room_page(browser_app):
+    with browser_room(browser_app) as page:
+        yield page
+
+
+@pytest.fixture
+def page(browser_app):
+    with browser_room(browser_app) as page:
+        page.locator('[data-view="chat"]').click()
+        yield page
+
+
+def test_room_opens_without_chat_composer_and_returns_to_the_same_conversation(room_page, browser_app):
+    page = room_page
+    _, app = browser_app
+    session = app.state.memory.create_session()['id']
+    app.state.memory.append(session, 'user', '上次的对话内容')
+    page.reload()
+    playwright_api.expect(page.locator('#view-home')).to_be_visible()
+    playwright_api.expect(page.locator('#view-home h1')).to_have_text('夏鱼洛')
+    playwright_api.expect(page.locator('#chat-form')).to_be_hidden()
+    playwright_api.expect(page.locator('#session-list')).to_be_hidden()
+    playwright_api.expect(page.locator('[data-view="home"]')).to_have_attribute('aria-current', 'page')
+    page.wait_for_function("document.querySelector('.room-art').naturalWidth > 0")
+    assert not app.state.model_requests
+    page.set_viewport_size({'width': 390, 'height': 844})
+    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+    page.locator('#room-chat').click()
+    playwright_api.expect(page.locator('#prompt')).to_be_visible()
+    playwright_api.expect(page.locator('#messages')).to_contain_text('上次的对话内容')
+    page.locator('#prompt').fill('留在这次会话里的草稿')
+    page.locator('#brand-home').click()
+    playwright_api.expect(page.locator('#view-home')).to_be_visible()
+    playwright_api.expect(page.locator('#chat-form')).to_be_hidden()
+    page.locator('[data-view="chat"]').click()
+    playwright_api.expect(page.locator('#prompt')).to_have_value('留在这次会话里的草稿')
+    assert len(app.state.memory.sessions()) == 1
+
+
+def test_room_voice_uses_confirmed_microphone_state_and_existing_permission_prompt(room_page):
+    page = room_page
+    calls = []
+    info = {'available': True, 'running': False, 'phase': 'off', 'message': '麦克风未开启'}
+    page.route('**/api/voice', lambda req: req.fulfill(json=info))
+
+    def start(req):
+        calls.append(req.request.post_data_json)
+        info.update(running=True, phase='listening')
+        req.fulfill(json=info)
+
+    def stop(req):
+        calls.append('stop')
+        info.update(running=False, phase='off')
+        req.fulfill(json={'stopped': True})
+
+    page.route('**/api/voice/start', start)
+    page.route('**/api/voice/stop', stop)
+    page.reload()
+    action = page.locator('#room-voice-action')
+    playwright_api.expect(action).to_have_text('开启语音')
+    assert calls == []
+    page.once('dialog', lambda dialog: dialog.dismiss())
+    action.click()
+    assert calls == []
+    page.once('dialog', lambda dialog: dialog.accept())
+    action.click()
+    playwright_api.expect(page.locator('#room-voice-status')).to_have_text('正在监听')
+    playwright_api.expect(action).to_have_text('停止监听')
+    action.click()
+    playwright_api.expect(page.locator('#room-voice-status')).to_have_text('麦克风未开启')
+    assert calls == [{'confirm': True}, 'stop']
 
 
 def test_browser_streaming_memory_and_mobile_layout(page):
@@ -276,6 +351,7 @@ def stub_mouse_control(page, *, enabled=False, available=True):
     page.route('**/api/status*', status_route)
     page.route('**/api/mouse-control', control_route)
     page.reload()
+    page.locator('[data-view="chat"]').click()
     playwright_api.expect(page.locator('#mouse-control')).to_have_attribute('aria-pressed', str(enabled).lower())
     playwright_api.expect(page.locator('#mouse-control-note')).not_to_contain_text('正在读取')
     return control, calls
@@ -335,6 +411,7 @@ def test_browser_mouse_unavailable_cannot_enable(page):
     control, calls = stub_mouse_control(page, available=False)
     control['reason'] = '测试桌面驱动不可用'
     page.reload()
+    page.locator('[data-view="chat"]').click()
     playwright_api.expect(page.locator('#mouse-control')).to_be_disabled()
     playwright_api.expect(page.locator('#mouse-control-note')).to_contain_text('测试桌面驱动不可用')
     assert not calls
@@ -483,6 +560,7 @@ def test_browser_markdown_stream_history_and_sanitization(page):
     page.set_viewport_size({'width': 390, 'height': 844})
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
     page.reload()
+    page.locator('[data-view="chat"]').click()
     playwright_api.expect(page.locator('.message.assistant .message-body h2')).to_have_text('功能检查')
     assert page.locator('.message.assistant .message-body img').count() == 0
 
@@ -490,6 +568,7 @@ def test_browser_markdown_stream_history_and_sanitization(page):
 def test_browser_missing_bundles_keeps_plain_text_chat(page):
     page.route('**/static/vendor/*.js', lambda route: route.abort())
     page.reload()
+    page.locator('[data-view="chat"]').click()
     playwright_api.expect(page.locator('#model-status')).to_contain_text('已配置')
     page.locator('#prompt').fill('展示排版测试')
     page.locator('#send').click()
@@ -644,6 +723,7 @@ def test_browser_first_use_connection_hint(page):
         route.fulfill(response=response, json=status)
     page.route('**/api/status*', unconfigured)
     page.reload()
+    page.locator('[data-view="chat"]').click()
     playwright_api.expect(page.locator('#model-status')).to_have_text('API 待配置')
     page.locator('#connection-hint').click()
     playwright_api.expect(page.locator('#view-settings')).to_be_visible()
@@ -737,6 +817,7 @@ def test_reply_speech_automatically_reads_new_answer_without_microphone_and_not_
     assert app.state.voice is None
     page.evaluate('syncViews()')
     page.reload()
+    page.locator('[data-view="chat"]').click()
     playwright_api.expect(page.locator('#reply-speech')).to_have_text('朗读：开')
     playwright_api.expect(page.locator('#messages')).to_contain_text('你好，这是流式回复。')
     assert len(native.calls) == 1
@@ -1001,6 +1082,7 @@ def stub_proactive(page):
     page.route('**/api/proactive/events?*', events)
     page.route('**/api/greeting', lambda route: route.fulfill(json={'greeting': None, 'pending': False}))
     page.reload()
+    page.locator('[data-view="chat"]').click()
     playwright_api.expect(page.locator('#proactive-control')).to_have_text('主动建议：关')
     playwright_api.expect(page.locator('#model-status')).to_contain_text('已配置')
     return control, calls, polls, items
@@ -1164,7 +1246,8 @@ def test_browser_proactive_provider_changes_and_generation_filtering(page):
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
 
 
-def test_browser_startup_greeting_retries_pending_without_creating_history_or_double_tts(page, browser_app):
+def test_browser_startup_greeting_retries_pending_without_creating_history_or_double_tts(room_page, browser_app):
+    page = room_page
     _, app = browser_app
     calls, speech_calls = [], []
 
@@ -1177,12 +1260,12 @@ def test_browser_startup_greeting_retries_pending_without_creating_history_or_do
     page.route('**/api/greeting', greeting)
     page.route('**/api/speech/speak', lambda route: (speech_calls.append(route.request.post_data_json), route.fulfill(json={})))
     page.reload()
-    playwright_api.expect(page.locator('.startup-greeting')).to_contain_text('你好，我是夏鱼洛', timeout=6000)
+    playwright_api.expect(page.locator('#room-notice-slot .startup-greeting')).to_contain_text('你好，我是夏鱼洛', timeout=6000)
     page.evaluate('async () => { await claimGreeting(); await claimGreeting(); }')
     assert calls == ['POST', 'POST'] and not speech_calls
     assert not app.state.memory.sessions() and page.locator('#messages .message').count() == 0
     # Disabling the observer must not erase an unrelated once-per-start greeting.
     page.evaluate("async () => { proactiveKnown=true; proactiveState={available:true,enabled:true,generation:1,cursor:0}; renderProactive(); }")
     page.route('**/api/proactive', lambda route: route.fulfill(json={'available': True, 'enabled': False, 'generation': 2, 'cursor': 0}))
-    page.locator('#proactive-control').click()
+    page.locator('#room-stop-proactive').click()
     playwright_api.expect(page.locator('.startup-greeting')).to_have_count(1)

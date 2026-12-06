@@ -2,7 +2,7 @@
 
 const $ = (selector) => document.querySelector(selector);
 const debug = window.DebugConsole;
-const state = { token: '', status: null, session: null, mode: 'chat', busy: false, controller: null,
+const state = { token: '', status: null, view: 'home', session: null, mode: 'chat', busy: false, controller: null,
   tier: 'first', action: null, plugin: null, mouseControl: { enabled: false, available: false },
   mouseKnown: false, mouseChanging: false, mouseVersion: 0,
   sessions: [], developer: false, historyStamp: '', syncing: false, syncFailed: false, provider: 'auto' };
@@ -81,6 +81,10 @@ function renderSpeech() {
   $('#reply-speech-setting').checked = !!enabled;
   $('#reply-speech-setting').disabled = disabled;
   $('#stop-speaking').hidden = !(speechState.speaking || speechState.phase === 'queued');
+  $('#room-stop-speaking').hidden = $('#stop-speaking').hidden;
+  const playing = speechState.speaking || speechState.phase === 'queued';
+  $('#room-speech-status').textContent = !speechKnown ? '状态未核实' : playing ? '正在朗读'
+    : !speechState.available ? '暂不可用' : enabled ? '已开启' : '已关闭';
   $('#speech-status').textContent = !speechKnown ? '无法核实系统朗读状态；文字聊天仍可使用。'
     : `${speechState.message || (enabled ? '新回复完成后自动朗读。' : '回复朗读已关闭。')}${!speechState.available && speechState.reason ? ` ${speechState.reason}` : ''}${speechState.truncated ? ' 本轮只朗读了部分内容，全文请看聊天。' : ''}`;
   $('#reply-speech').title = $('#speech-status').textContent;
@@ -155,6 +159,7 @@ async function speakCompletedReply(text, generation) {
 $('#reply-speech').addEventListener('click', guarded(toggleSpeech));
 $('#reply-speech-setting').addEventListener('change', guarded(toggleSpeech));
 $('#stop-speaking').addEventListener('click', () => void stopSpeech());
+$('#room-stop-speaking').addEventListener('click', () => void stopSpeech());
 
 let speechVoices = [], speechProfileDirty = false, speechVoicesLoading = false;
 const nativeControlOwner = () => localTrainingOwner() && state.status?.runtime?.presentation === 'desktop';
@@ -250,6 +255,7 @@ function renderVisualLoop(info) {
 }
 function renderLocalControlStop() {
   $('#local-controls-stop').hidden = !localTrainingOwner() || !(autonomyState?.enabled || visualLoopState?.running || localControlsChanging);
+  $('#room-stop-local').hidden = $('#local-controls-stop').hidden;
 }
 async function refreshLocalControls() {
   for (const id of ['speech-personalization', 'autonomy-card', 'visual-loop-card']) $("#" + id).hidden = !localTrainingOwner();
@@ -298,6 +304,7 @@ $('#visual-loop-start').addEventListener('click', guarded(() => {
 }));
 $('#visual-loop-stop').addEventListener('click', guarded(() => stopLocalControls('visual')));
 $('#local-controls-stop').addEventListener('click', guarded(() => stopLocalControls()));
+$('#room-stop-local').addEventListener('click', guarded(() => stopLocalControls()));
 $('#local-controls-refresh').addEventListener('click', guarded(refreshLocalControls));
 setInterval(() => {
   if (!document.hidden && !$('#view-settings').hidden && (autonomyState?.enabled || visualLoopState?.running)) void refreshLocalControls();
@@ -395,6 +402,20 @@ async function backupTraining() {
 $('#backup-training').addEventListener('click', () => void backupTraining());
 let voiceSession = null;
 let voiceRunning = false, voicePolling = false, voiceInputsReady = false, voiceChangingInput = false;
+let voiceInfo = null;
+
+function renderRoomVoice(info) {
+  voiceInfo = info;
+  const indicator = $('#room-voice-status');
+  const labels = { starting: '正在开启语音', thinking: '正在准备语音回复', speaking: '正在朗读', approval: '语音请求待确认' };
+  const label = !info ? '语音状态未核实' : info.phase === 'error' ? '语音需检查'
+    : info.running ? labels[info.phase] || (info.diagnostic ? '麦克风检测中' : info.phase === 'listening' ? '正在监听' : '语音运行中')
+    : info.available ? '麦克风未开启' : '本机语音暂不可用';
+  if (indicator.textContent !== label) indicator.textContent = label;
+  indicator.dataset.state = !info || info.phase === 'error' ? 'attention' : info.running ? 'active' : 'idle';
+  indicator.title = info?.message || info?.reason || indicator.textContent;
+  $('#room-voice-action').textContent = voiceRunning ? '停止监听' : info?.available ? '开启语音' : '语音设置';
+}
 
 async function refreshVoiceInputs() {
   if (state.status?.runtime?.presentation !== 'desktop' || voiceChangingInput) return;
@@ -430,6 +451,7 @@ async function refreshVoice() {
     if (!response.ok) throw new Error('voice status');
     const info = await response.json();
     voiceRunning = !!info.running;
+    renderRoomVoice(info);
     $('#voice-indicator').textContent = info.running ? '🎙' : '◌';
     $('#voice-indicator').title = `${info.running ? '点击停止监听 · ' : ''}${info.message || info.reason || '语音未运行'}`;
     $('#voice-indicator').setAttribute('aria-label', `${info.running ? '停止监听' : '语音状态'}：${info.message || info.reason || '未运行'}`);
@@ -448,7 +470,10 @@ async function refreshVoice() {
     $('#voice-last').textContent = last || '—';
     voiceSession = info.session_id || null;
     $('#voice-session').hidden = !voiceSession;
-  } catch { $('#voice-status').textContent = '无法读取语音状态，请重新打开 App。'; }
+  } catch {
+    $('#voice-status').textContent = '无法读取语音状态，请重新打开 App。';
+    renderRoomVoice(null);
+  }
   finally { voicePolling = false; }
 }
 $('#voice-input-refresh').addEventListener('click', () => void refreshVoiceInputs());
@@ -460,15 +485,22 @@ $('#voice-input').addEventListener('change', guarded(async () => {
 $('#voice-diagnose').addEventListener('click', guarded(async () => {
   await post('/api/voice/start', { confirm: true, diagnostic: true }); await refreshVoice();
 }));
-$('#voice-start').addEventListener('click', guarded(async () => {
+async function startVoice() {
   if (!approveLocally('开启本地麦克风语音对话，并授权本次语音会话的 Codex 只读问答？\n开启后不用先叫名字，识别到的话会发送给 Codex；旁人或电视的声音也可能被识别，请留意环境并随时停止。最小化后仍运行，可能增加耗电。只发送识别文字、近期上下文和相关记忆，不上传或保存环境录音，不使用付费 API。编程、鼠标和记忆操作不在语音授权内。停止即撤销，退出 App 即停止。')) return;
   await post('/api/voice/start', { confirm: true }); await refreshVoice();
-}));
-$('#voice-stop').addEventListener('click', guarded(async () => {
+}
+async function stopVoice() {
   await post('/api/voice/stop'); await refreshVoice();
+}
+$('#voice-start').addEventListener('click', guarded(startVoice));
+$('#voice-stop').addEventListener('click', guarded(stopVoice));
+$('#room-voice-action').addEventListener('click', guarded(() => {
+  if (voiceRunning) return stopVoice();
+  if (voiceInfo?.available) return startVoice();
+  return openView('settings');
 }));
 $('#voice-indicator').addEventListener('click', guarded(async () => {
-  if (voiceRunning) { await post('/api/voice/stop'); await refreshVoice(); }
+  if (voiceRunning) await stopVoice();
   else await openView('settings');
 }));
 $('#voice-session').addEventListener('click', guarded(async () => {
@@ -498,11 +530,15 @@ function transientNotice(kind, text, id) {
   notice.append(heading, el('p', '', text), el('small', '', '仅本次窗口显示，不写入会话或记忆'));
   container.append(notice);
   while (container.childElementCount > 5) (container.querySelector('.proactive-notice') || container.firstElementChild).remove();
-  container.hidden = false; scrollChat();
+  container.hidden = false;
+  if (state.view === 'chat') scrollChat();
 }
 function renderProactive() {
   const enabled = proactiveKnown && proactiveState.enabled;
   const unavailable = proactiveKnown && !enabled && !proactiveState.available;
+  $('#room-proactive-status').textContent = !proactiveKnown ? '状态未核实' : enabled ? '已开启' : unavailable ? '暂不可用' : '已关闭';
+  $('#room-stop-proactive').hidden = !proactiveState.enabled;
+  $('#room-stop-proactive').disabled = proactiveChanging;
   const button = $('#proactive-control');
   button.textContent = proactiveKnown ? `主动建议：${enabled ? '开' : '关'}` : '主动建议：未核实';
   button.setAttribute('aria-pressed', String(enabled));
@@ -594,6 +630,7 @@ async function pollProactive() {
 }
 $('#proactive-control').addEventListener('click', guarded(toggleProactive));
 $('#proactive-setting').addEventListener('change', guarded(toggleProactive));
+$('#room-stop-proactive').addEventListener('click', guarded(() => setProactive(false)));
 setInterval(() => void pollProactive(), 1000); // Fetch only already-produced notices, never request model inference.
 
 let greetingKnown = false, greetingBusy = false;
@@ -700,11 +737,24 @@ function setMode(mode) {
   if (state.status) debug.runtime(state.status, state.session, mode);
 }
 async function openView(view) {
-  if (!['chat', 'memory', 'plugins', 'settings', 'debug', 'tasks', 'devices'].includes(view)) return;
+  const titles = { home: '房间', chat: '聊天', memory: '记忆', plugins: '工具箱', settings: '设置', debug: '事件日志', tasks: '待确认任务', devices: '设备与同步' };
+  if (!Object.hasOwn(titles, view)) return;
   if (view === 'debug' && !state.developer) return;
+  state.view = view;
+  document.body.classList.toggle('room-open', view === 'home');
   document.querySelectorAll('.view').forEach((node) => { node.hidden = node.id !== `view-${view}`; });
-  document.querySelectorAll('.nav-item').forEach((node) => node.classList.toggle('active', node.dataset.view === view));
-  $('#view-title').textContent = { chat: '聊天', memory: '记忆', plugins: '工具箱', settings: '设置', debug: '事件日志', tasks: '待确认任务', devices: '设备与同步' }[view];
+  document.querySelectorAll('.nav-item').forEach((node) => {
+    const active = node.dataset.view === view;
+    node.classList.toggle('active', active);
+    if (active) node.setAttribute('aria-current', 'page');
+    else node.removeAttribute('aria-current');
+  });
+  $('#view-title').textContent = titles[view];
+  if (view === 'home') {
+    $('#room-notice-slot').append($('#assistant-notices'));
+    if (state.token) await renderTasks();
+  }
+  if (view === 'chat') { $('#messages').before($('#assistant-notices')); scrollChat(); }
   if (view === 'memory') await renderMemories();
   if (view === 'debug') debug.refresh();
   if (view === 'tasks') await renderTasks();
@@ -715,6 +765,7 @@ function setBusy(busy) {
   state.busy = busy;
   $('#send').hidden = busy;
   $('#stop').hidden = !busy;
+  $('#room-stop-reply').hidden = !busy;
   $('#prompt').disabled = busy;
   $('#new-chat').disabled = busy;
   $('#mode-toggle').disabled = busy;
@@ -843,6 +894,7 @@ async function refreshStatus() {
   $('#codex-connection').textContent = connection.message;
   $('#api-service-host').textContent = status.model.api_host === 'api.openai.com' ? 'OpenAI API' : status.model.api_host || '未配置';
   $('#model-status').textContent = ready ? (source === 'codex' ? connection.logged_in ? `Codex · ChatGPT 登录已识别，${automaticMode() ? '发送后直接调用' : '发送后确认'}` : `Codex · 已找到 CLI，${connection.phase === 'attention' ? '登录需处理' : '正在检测登录'}` : `${status.model.api_name} · API 已配置`) : (source === 'codex' ? '请安装并登录官方 Codex CLI' : 'API 待配置');
+  $('#room-model-status').textContent = $('#model-status').textContent;
   $('#approval-mode').value = status.automation.mode;
   $('#automation-status').textContent = status.automation.warning || (automaticMode() ? '已授权默认同意：发送后直接执行，不逐次弹窗；切换设置不会重放旧请求。' : '当前逐次确认：工具请求等待你在电脑批准。');
   $('#execution-badge').textContent = automaticMode() ? '默认同意 · 自动执行' : '执行前需确认';
@@ -901,7 +953,7 @@ function resetChat() {
 }
 async function loadSession(id, { navigate = true } = {}) {
   if (state.busy) return toast('请先等待任务完成或停止。');
-  if (state.session !== id) await stopSpeech(true);
+  if (navigate && state.session !== id) await stopSpeech(true);
   const data = await json(`/api/sessions/${id}`);
   if (state.session !== id) debug.reset();
   state.session = id; resetChat();
@@ -1117,7 +1169,11 @@ function renderSettings() {
 
 function historyStamp(messages) { return `${messages.length}:${messages.at(-1)?.id || ''}`; }
 async function renderTasks() {
-  const tasks = await json('/api/actions'); $('#pending-tasks').replaceChildren();
+  const tasks = await json('/api/actions');
+  $('#room-task-count').hidden = !tasks.length;
+  $('#room-task-count').textContent = `${tasks.length} 项待确认`;
+  if (state.view !== 'tasks') return;
+  $('#pending-tasks').replaceChildren();
   if (!tasks.length) $('#pending-tasks').append(el('p', 'empty-state', '暂时没有待确认任务。手机提交的 Codex 请求会出现在这里。'));
   tasks.forEach((task) => {
     const card = el('article', 'memory-card'); card.append(el('h2', '', task.title), el('p', '', actionSummary(task)));
@@ -1167,11 +1223,15 @@ async function syncViews() {
         data.messages.forEach(item => message(item.role, item.content)); state.historyStamp = stamp;
       }
     }
-    if (!$('#view-tasks').hidden) await renderTasks();
+    if (state.view === 'home' || state.view === 'tasks') await renderTasks();
     if (!$('#view-devices').hidden) await renderDevices();
     if (!$('#view-memory').hidden) await renderMemories();
     state.syncFailed = false;
-  } catch { if (!state.syncFailed) toast('同步暂时中断，请检查本机服务。不会自动重发消息或执行任务。'); state.syncFailed = true; }
+  } catch {
+    $('#room-task-count').hidden = true;
+    if (!state.syncFailed) toast('同步暂时中断，请检查本机服务。不会自动重发消息或执行任务。');
+    state.syncFailed = true;
+  }
   finally { state.syncing = false; }
 }
 $('#refresh-tasks').addEventListener('click', guarded(renderTasks));
@@ -1263,7 +1323,14 @@ $('#prompt').addEventListener('keydown', (event) => {
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); $('#chat-form').requestSubmit(); }
 });
 $('#mode-toggle').addEventListener('click', () => setMode(state.mode === 'chat' ? 'codex' : 'chat'));
-$('#stop').addEventListener('click', () => { state.controller?.abort(); void stopSpeech(true); });
+function stopReply() { state.controller?.abort(); void stopSpeech(true); }
+$('#stop').addEventListener('click', stopReply);
+$('#room-stop-reply').addEventListener('click', stopReply);
+$('#room-chat').addEventListener('click', guarded(async () => { await openView('chat'); $('#prompt').focus(); }));
+$('#brand-home').addEventListener('click', guarded(async (event) => {
+  if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+  event.preventDefault(); await openView('home');
+}));
 $('#new-chat').addEventListener('click', guarded(newChat));
 document.querySelectorAll('[data-view]').forEach((node) => node.addEventListener('click', guarded(() => openView(node.dataset.view))));
 document.querySelectorAll('[data-open]').forEach((node) => node.addEventListener('click', guarded(() => openView(node.dataset.open))));
@@ -1311,6 +1378,7 @@ guarded(async () => {
   void refreshSpeech();
   setInterval(() => void refreshSpeech(), 2000);
   await refreshStatus(); const sessions = await refreshSessions(); if (sessions.length) await loadSession(sessions[0].id, { navigate: false });
+  if (state.view === 'home') await renderTasks().catch(() => { $('#room-task-count').hidden = true; });
   if (usingCodex()) void connectCodex();
   void checkForUpdates(true);
   setInterval(() => void checkForUpdates(true), 3600000);

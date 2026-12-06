@@ -4,7 +4,7 @@ Windows 优先的个人测试 App：独立窗口、日常对话、Codex 编程�
 
 ## 当前开发状态
 
-当前源码 **0.1.20 / Android versionCode 21**。Windows 支持选择麦克风、单独检测输入、查看电平和临时转写，短暂停顿合并为同一轮。日常对话默认使用官方 Codex 的 ChatGPT 登录。测试包以实际 Actions 构建及校验结果为准，正式签名更新以 GitHub Releases 为准。
+当前源码 **0.1.21 / Android versionCode 22**。Windows 和 Android 启动进入夏鱼洛的房间，从房间可管理语音、查看设备状态或进入文字聊天。Windows 支持选择麦克风、检测输入、查看电平和临时转写。日常对话默认使用官方 Codex 的 ChatGPT 登录。测试包以实际 Actions 构建及校验结果为准，正式签名更新以 GitHub Releases 为准。
 
 | 能力 | 当前范围 |
 | --- | --- |
@@ -18,13 +18,13 @@ Windows 优先的个人测试 App：独立窗口、日常对话、Codex 编程�
 
 公开 GitHub 加密备份与云同步不是同一能力：仅本人显式选择文件、本机加密后上传，明文最多16MiB，密钥不上传；不是自动备份或完整训练云盘，公开历史不可保证撤回。发布阻塞见 [更新配置](UPDATES.md#015-客户端完善与发布阻塞)。
 
-## 日常聊天 App
+## 使用 App
 
 Windows 从成功的 [构建页面](https://github.com/XiaYuLuo22/xiayuluo/actions/workflows/windows-app.yml)下载 Artifacts 中的 `Xiayuluo-Windows-test`，解压运行 `Xiayuluo-Setup.exe`，以后直接打开桌面/开始菜单“夏鱼洛”。E盘存在时默认 `E:\Xiayuluo`，可改目录，不需要 CMD/Python。安装与用户数据路径见 [DESKTOP.md](DESKTOP.md)。
 
 Android 安装记录见 [ANDROID_INSTALL.md](ANDROID_INSTALL.md)，手机配对和构建见 [MOBILE.md](MOBILE.md)；iOS 尚无 IPA。手机主聊天仍直连电脑；设备页的独立云面板需要另行部署可信 HTTPS 服务，不会把 GitHub 仓库当作实时云服务器。
 
-日常界面含会话历史/搜索、对话、输入框和设置，支持 Markdown、代码、列表、表格与复制。运行文件随应用提供，不访问 CDN；助手内容经 DOMPurify 过滤，不加载远程图片、脚本或表单，用户输入为纯文本。
+房间展示夏鱼洛的角色插画、启动问候和当前状态，可进入记忆、任务和设备页。文字聊天页提供会话历史、搜索和输入框，支持 Markdown、代码、列表、表格与复制。运行文件随应用提供，不访问 CDN；助手内容经 DOMPurify 过滤，不加载远程图片、脚本或表单，用户输入为纯文本。
 
 设置把常用连接、语音、更新与停止入口放在外层；音色参数、实验、诊断与较长说明默认折叠，按需展开。折叠不会自动启停服务或清空正在填写的内容。
 

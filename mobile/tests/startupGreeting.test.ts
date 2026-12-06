@@ -5,7 +5,7 @@ import { STARTUP_GREETING, StartupGreeting } from '../src/startupGreeting.ts';
 const ready = { ready: true, connected: true, online: true, foreground: true,
   visible: true, idle: true, speechReady: true };
 
-test('startup greeting waits for a foreground paired, online, idle chat', () => {
+test('startup greeting waits for a visible room or chat while paired, online and idle', () => {
   for (const flag of Object.keys(ready) as (keyof typeof ready)[]) {
     const greeting = new StartupGreeting();
     assert.equal(greeting.take({ ...ready, [flag]: false }), null);

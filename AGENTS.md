@@ -2,8 +2,8 @@
 
 ## 当前状态与工作方式
 
-- 名称为“夏鱼洛”（Xiayuluo），Windows 原生 App 优先，手机使用 Expo / React Native。默认日常聊天界面，调试信息放入可选开发者模式；状态与指标必须来自实际观察。
-- 当前源码 0.1.19 / Android versionCode 20。仓库已由所有者公开，正式发布配置按要求暂缓；公开源码、Windows 构建、签名 Release、云部署和真机验收是不同状态，不得混称已上线。Windows 测试安装包以成功的 Actions 构建为准，无新 APK、已部署云服务或真人双端验收。
+- 名称为“夏鱼洛”（Xiayuluo），Windows 原生 App 优先，手机使用 Expo / React Native。启动进入房间，文字聊天有独立入口，调试信息放入可选开发者模式。状态与指标必须来自实际观察。
+- 当前源码 0.1.21 / Android versionCode 22。仓库已由所有者公开，正式发布配置按要求暂缓；公开源码、Windows 构建、签名 Release、云部署和真机验收是不同状态，不得混称已上线。Windows 测试安装包以成功的 Actions 构建为准，无新 APK、已部署云服务或真人双端验收。
 - 从现有 checkout 开发，保留无关改动。重构/清理不删除有效功能、兼容协议或测试，不为精简放宽安全检查。测试应覆盖受影响行为，云端替身不能代替真实模型、Windows 桌面、语音和覆盖升级验收。
 - 可按具体用途复用成熟开源库/插件，核对官方来源、版本和许可证，保留来源记录。前端运行文件由 `tools/frontend-vendor.lock.json` 与 `tools/vendor_frontend.py` 管理，保留 TLS、归档和文件校验；应用运行时不临时从 CDN 下载依赖。
 - 只清理确认来源的生成物、缓存和临时解包目录。保留源码、测试、锁文件、许可证，以及 `.env`、`.assistant/`、运行中的 `.venv/`、editable 安装依赖的 `.egg-info/`、签名材料、旧模型、训练集与历史备份；不得把 `dist/` 或 `.vision-learning/` 整体当垃圾删除。

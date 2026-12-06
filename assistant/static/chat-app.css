@@ -1,4 +1,4 @@
-/* Everyday chat is the default; the existing dark console is opt-in. */
+/* Show the dark console and debugging tools only in developer mode. */
 body:not(.developer-mode) .developer-only { display: none !important; }
 .history-search { display: block; margin: 0 8px 12px; }
 .history-search input { width: 100%; min-width: 0; border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: 8px; padding: 8px 10px; font-size: 12px; }

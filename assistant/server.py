@@ -629,7 +629,7 @@ def create_app(settings=None, *, memory=None, transport=None):
         app.state.greeting_claimed = True
         if active_sessions or app.state.updating:
             return {"greeting": None, "pending": False}
-        greeting = {"id": "startup", "message": "你好，我是夏鱼洛。很高兴见到你，今天想聊什么？"}
+        greeting = {"id": "startup", "message": "你好，我是夏鱼洛。很高兴见到你。"}
         if speech is not None:
             state = speech.status()
             if state.get("enabled") and state.get("available") and not state.get("speaking"):
