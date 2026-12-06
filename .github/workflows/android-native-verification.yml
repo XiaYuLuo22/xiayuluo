@@ -1,0 +1,131 @@
+name: Verify the generated Android app and native release compilation
+
+on:
+  push:
+    branches: ['codex/xiayuluo-android-native-0.1.22']
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CI: '1'
+      EXPO_NO_TELEMETRY: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+      - name: Prepare the Android source and offline voice model
+        run: |
+          set -eo pipefail
+          python -m pip install -c requirements.lock httpx
+          python tools/prepare_voice_model.py
+          cd mobile
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm exec expo prebuild -- --platform android --no-install
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          wrapper = Path('android/gradle/wrapper/gradle-wrapper.properties')
+          settings = wrapper.read_text()
+          pinned = json.loads(Path('../tools/android-toolchain.lock.json').read_text())['gradle']
+          assert f"gradle-{pinned['version']}-bin.zip" in settings
+          digest = 'distributionSha256Sum=' + pinned['sha256']
+          if 'distributionSha256Sum=' in settings:
+              assert digest in settings
+          else:
+              wrapper.write_text(settings.rstrip() + '\n' + digest + '\n')
+          PY
+      - name: Prepare the SDK and NDK required by the generated app
+        run: |
+          set -eo pipefail
+          sdkmanager --list > "$RUNNER_TEMP/android-sdk-list.txt"
+          if grep -qE '^ *platforms;android-37 *\|' "$RUNNER_TEMP/android-sdk-list.txt"; then
+            platform='platforms;android-37'
+          else
+            platform='platforms;android-37.0'
+          fi
+          sdkmanager "$platform" 'build-tools;37.0.0' 'ndk;27.1.12297006' 'cmake;3.22.1'
+      - name: Compile the Android release classes without signing
+        working-directory: mobile/android
+        run: |
+          set -eo pipefail
+          cat > "$RUNNER_TEMP/xiayuluo-compile-only.init.gradle" <<'GRADLE'
+          gradle.beforeProject { project ->
+              project.pluginManager.withPlugin('com.android.application') {
+                  project.extensions.getByName('androidComponents').finalizeDsl { android ->
+                      android.buildTypes.getByName('release').signingConfig = null
+                  }
+              }
+          }
+          GRADLE
+          set +e
+          ./gradlew --no-daemon --max-workers=3 --console=plain \
+            -PreactNativeArchitectures=arm64-v8a \
+            "-Porg.gradle.java.installations.paths=$JAVA_HOME,$JAVA_HOME_17_X64" \
+            '-Dorg.gradle.jvmargs=-Xmx4096m -XX:MaxMetaspaceSize=1024m' \
+            --init-script "$RUNNER_TEMP/xiayuluo-compile-only.init.gradle" \
+            :app:compileReleaseKotlin 2>&1 | tee "$RUNNER_TEMP/android-native-gradle.log"
+          compile_status=${PIPESTATUS[0]}
+          set -e
+          if [ "$compile_status" -ne 0 ]; then
+            python - <<'PY'
+          from pathlib import Path
+          import os
+          lines = (Path(os.environ['RUNNER_TEMP']) / 'android-native-gradle.log').read_text(errors='replace').splitlines()
+          failure = next((index for index, line in enumerate(lines) if line.startswith('* What went wrong:')), max(0, len(lines) - 18))
+          detail = ' '.join(line.strip() for line in lines[failure:failure + 12])[:1500].replace('%', '%25')
+          print('::error title=Android native compilation::' + detail)
+          PY
+            exit "$compile_status"
+          fi
+      - name: Verify compiled voice classes and project identity
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from xml.etree import ElementTree
+          import json
+          import os
+          import re
+
+          project = Path('mobile/android/app')
+          gradle = (project / 'build.gradle').read_text()
+          package = re.search(r'''applicationId\s+['"]([^'"]+)['"]''', gradle)
+          assert package and package[1] == 'com.xiayuluo.assistant'
+          assert 'versionName "0.1.22"' in gradle and 'versionCode 23' in gradle
+          manifest = ElementTree.parse(project / 'src/main/AndroidManifest.xml')
+          android = '{http://schemas.android.com/apk/res/android}'
+          service = next(node for node in manifest.findall('./application/service') if node.get(android + 'name') == '.voice.VoiceService')
+          assert service.get(android + 'foregroundServiceType') == 'microphone' and service.get(android + 'exported') == 'false'
+          assert (project / 'src/main/assets/voice-model/am/final.mdl').is_file()
+          for name in ('VoicePackage', 'VoiceService', 'SpeechOutput'):
+              assert any((project / 'build').rglob(name + '.class')), name
+          assert not list((project / 'build').rglob('*.apk'))
+          result = {'version': '0.1.22', 'version_code': 23, 'package': 'com.xiayuluo.assistant',
+                    'release_kotlin_compile': 'passed', 'voice_service_manifest': 'passed',
+                    'offline_model_asset': 'present', 'apk_created': False}
+          (Path(os.environ['RUNNER_TEMP']) / 'android-native-verification.json').write_text(json.dumps(result, indent=2) + '\n')
+          print('::notice title=Android native verification::' + json.dumps(result, separators=(',', ':')))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Xiayuluo-Android-Native-Verification
+          path: |
+            ${{ runner.temp }}/android-native-verification.json
+            ${{ runner.temp }}/android-native-gradle.log
+          if-no-files-found: warn
