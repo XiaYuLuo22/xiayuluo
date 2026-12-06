@@ -2,7 +2,7 @@ name: Verify Windows test package overinstall
 
 on:
   push:
-    branches: ['codex/xiayuluo-overinstall-0.1.20']
+    branches: ['codex/xiayuluo-overinstall-0.1.21']
   workflow_dispatch:
     inputs:
       baseline_run:
@@ -28,7 +28,7 @@ jobs:
     timeout-minutes: 12
     env:
       PYTHONUTF8: '1'
-      BASELINE_VERSION: ${{ inputs.baseline_version || '0.1.19' }}
+      BASELINE_VERSION: ${{ inputs.baseline_version || '0.1.20' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -37,13 +37,13 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: ${{ inputs.baseline_run || '42049198413' }}
-          name: Xiayuluo-Windows
+          run-id: ${{ inputs.baseline_run || '46444355225' }}
+          name: Xiayuluo-Windows-test
           path: ${{ runner.temp }}/baseline
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: ${{ inputs.candidate_run || '46444355225' }}
+          run-id: ${{ inputs.candidate_run || '47681988959' }}
           name: Xiayuluo-Windows-test
           path: ${{ runner.temp }}/candidate
       - name: Install then overinstall with an isolated test profile
