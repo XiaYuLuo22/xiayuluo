@@ -71,6 +71,7 @@ def verify(recording, model, output):
         server = uvicorn.Server(uvicorn.Config(app, log_level='error'))
         thread = Thread(target=server.run, kwargs={'sockets': [listener]}, daemon=True)
         thread.start()
+        stage = 'start loopback service'
         try:
             for _ in range(150):
                 if server.started:
@@ -78,25 +79,39 @@ def verify(recording, model, output):
                 time.sleep(.02)
             assert server.started
             with sync_playwright() as playwright:
+                stage = 'open installed Chrome'
                 browser = playwright.chromium.launch(executable_path=shutil.which('google-chrome') or shutil.which('chromium'), headless=True)
                 page = browser.new_page(viewport={'width': 1440, 'height': 960})
                 page.goto(address)
+                stage = 'open the replay input'
                 page.get_by_role('button', name='本地检测麦克风').click()
                 expect(page.locator('#room-mic-device')).to_contain_text('公开录音回放', timeout=20000)
+                stage = 'show the received signal level'
                 page.wait_for_function("document.querySelector('#room-mic-meter').value > -60", timeout=20000)
+                stage = 'show the temporary transcript'
                 expect(page.locator('#room-transcript-label')).to_have_text('临时转写', timeout=15000)
                 expect(page.locator('#room-transcript')).not_to_have_text('')
+                stage = 'show the completed transcript'
                 expect(page.locator('#room-transcription').filter(has_text='最近转写')).to_be_visible(timeout=15000)
                 transcript = page.locator('#room-transcript').inner_text()
                 assert transcript and transcript == voice.capture['last_text']
                 assert voice.capture['frames'] > 0 and voice.capture['peak_dbfs'] > -60
                 page.screenshot(path=output / 'room-replay.png', animations='disabled')
+                stage = 'clear the transcript after stopping'
                 page.locator('#room-voice-action').click()
                 expect(page.locator('#room-transcript')).to_have_text('')
                 expect(page.locator('#room-mic-level')).to_be_hidden()
                 assert voice.stop_event.is_set()
                 browser.close()
             assert not app.state.memory.sessions()
+        except Exception as error:
+            observed = {key: voice.capture.get(key) for key in ('frames', 'level_dbfs', 'peak_dbfs')}
+            observed['partial_chars'] = len(voice.capture.get('partial', ''))
+            observed['final_chars'] = len(voice.capture.get('last_text', ''))
+            label = f'{stage} failed ({type(error).__name__}). Phase {voice.phase}. Capture {observed}. '
+            label += ' '.join(str(error).split())[:1000]
+            print('::error title=Room replay failed::' + label.replace('%', '%25'), flush=True)
+            raise
         finally:
             voice.stop()
             if voice.thread:
