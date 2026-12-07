@@ -8,6 +8,7 @@ import platform
 import secrets
 import sqlite3
 import time
+from typing import Literal
 from urllib.parse import urlsplit, urlunsplit
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -27,6 +28,7 @@ from .cloud_tasks import CloudTaskWorker
 from .update_startup import StartupBackgroundGate
 from .autonomy import AutonomyController
 from .autonomy_planner import AutonomyPlanner
+from .companion import Companion, PetPreferences
 from .visual_loop import VisualLoop
 from .visual_capture import MSSFrameSource
 from .voice_consent import VoiceConsents
@@ -117,6 +119,7 @@ class InteractionRequest(Payload):
 
 class DesktopPetRequest(Payload):
     enabled: bool = Field(strict=True)
+    size: Literal['small', 'medium', 'large'] | None = None
 
 
 class SpeechRequest(Payload):
@@ -178,6 +181,7 @@ def create_app(settings=None, *, memory=None, transport=None):
             with suppress(asyncio.CancelledError):
                 await app.state.autonomy_scheduler
             await app.state.autonomy.close()
+            await app.state.companion.interrupt(clear=True)
             await app.state.visual_loop.close()
             await app.state.cloud_tasks.close()
             await app.state.cloud_sync.close()
@@ -214,7 +218,10 @@ def create_app(settings=None, *, memory=None, transport=None):
     app.state.speech = None  # Only the owned native window initializes local TTS.
     app.state.native_window_open = False
     app.state.set_desktop_pet = None
+    app.state.resize_desktop_pet = None
     app.state.desktop_pet_enabled = False
+    app.state.desktop_pet_start_pending = False
+    app.state.pet_preferences = PetPreferences(settings.data_dir)
     desktop_pet_lock = asyncio.Lock()
     app.state.greeting_claimed = False
     app.state.greeting_wait_started = None
@@ -244,6 +251,7 @@ def create_app(settings=None, *, memory=None, transport=None):
         await app.state.visual_loop.interrupt_and_wait()
         await interrupt_autonomy('明确云任务优先')
         await interrupt_proactive()
+        await interrupt_companion()
 
     app.state.cloud_tasks = CloudTaskWorker(app.state.cloud_sync.client, cloud_codex, memory,
         data_dir=settings.data_dir, eligible=cloud_task_eligible, before_execute=before_cloud_execution)
@@ -322,8 +330,39 @@ def create_app(settings=None, *, memory=None, transport=None):
                 and not app.state.updating and app.state.startup_gate.ready())
 
     def desktop_pet_status():
-        return {'available': app.state.set_desktop_pet is not None and native_control_ready(),
-                'enabled': app.state.desktop_pet_enabled}
+        state = {'available': app.state.set_desktop_pet is not None and native_control_ready(),
+                 'enabled': app.state.desktop_pet_enabled}
+        if app.state.resize_desktop_pet is not None:
+            state.update(size=app.state.pet_preferences.size, start_on_launch=app.state.desktop_pet_start_pending)
+        return state
+
+    def companion_ready():
+        return app.state.resize_desktop_pet is not None and native_control_ready()
+
+    def companion_eligible():
+        if not observation_eligible():
+            return False
+        voice, speech = app.state.voice, app.state.speech
+        listening = voice.status() if voice else {}
+        return not (listening.get('running') and (listening.get('diagnostic')
+                    or (listening.get('capture') or {}).get('utterance_active'))
+                    or (speech and speech.status().get('phase') == 'queued'))
+
+    def publish_companion_speech(message):
+        speech = app.state.speech
+        if speech is not None:
+            current = speech.status()
+            if current.get('available') and current.get('enabled'):
+                with suppress(ValueError, OSError):
+                    speech.say(message, source='companion', expected_generation=current['generation'])
+
+    app.state.companion = Companion(settings, app.state.pet_preferences, dialogue, ready=companion_ready,
+                                    can_begin=companion_eligible, publish=publish_companion_speech)
+
+    async def interrupt_companion(*, clear=False):
+        await app.state.companion.interrupt(clear=clear)
+        if app.state.speech is not None and app.state.resize_desktop_pet is not None:
+            await asyncio.to_thread(app.state.speech.stop, 'companion')
 
     def decision_eligible():
         return (native_control_ready() and not active_sessions
@@ -386,6 +425,7 @@ def create_app(settings=None, *, memory=None, transport=None):
 
     async def run_autonomy_scheduler():
         while True:
+            app.state.companion.tick()
             if app.state.autonomy.enabled and decision_ready():
                 context = proactive.context()
                 if context:
@@ -402,7 +442,7 @@ def create_app(settings=None, *, memory=None, transport=None):
                         raise
                 except (ValueError, OSError):
                     pass
-            await asyncio.sleep(1)  # Check new events, never create timer prompts.
+            await asyncio.sleep(1)
     voice_consents = VoiceConsents(memory)
     app.state.voice_consents = voice_consents
     updater = Updates(Path(settings.data_dir) / "updates",
@@ -448,6 +488,7 @@ def create_app(settings=None, *, memory=None, transport=None):
             await interrupt_autonomy('本机新指令优先')
             await app.state.cloud_tasks.interrupt_and_wait()
             await interrupt_proactive()
+            await interrupt_companion()
         except BaseException:
             active_sessions.discard(session_id)
             raise
@@ -575,13 +616,41 @@ def create_app(settings=None, *, memory=None, transport=None):
         async with desktop_pet_lock:
             if not desktop_pet_status()['available']:
                 raise HTTPException(409, '桌宠窗口当前不可用，请在 Windows App 内重试。')
-            if body.enabled != app.state.desktop_pet_enabled:
-                try:
+            try:
+                old_size = app.state.pet_preferences.size
+                if body.size is not None and body.size != old_size:
+                    if app.state.resize_desktop_pet is None:
+                        raise ValueError('当前窗口不支持桌宠缩放。')
+                    await app.state.resize_desktop_pet(body.size)
+                    try:
+                        app.state.pet_preferences.save(size=body.size)
+                    except (ValueError, OSError):
+                        await app.state.resize_desktop_pet(old_size)
+                        raise
+                if body.enabled != app.state.desktop_pet_enabled:
                     await app.state.set_desktop_pet(body.enabled)
-                except Exception as error:
-                    raise HTTPException(409, '无法切换桌宠窗口，请稍后重试。') from error
-                app.state.desktop_pet_enabled = body.enabled
+                    app.state.desktop_pet_enabled = body.enabled
+            except Exception as error:
+                raise HTTPException(409, '无法调整桌宠窗口，请稍后重试。') from error
+            app.state.desktop_pet_start_pending = False
             return desktop_pet_status()
+
+    @app.get('/api/window/companion', dependencies=auth)
+    async def companion_status(request: Request):
+        local_attention(request)
+        return app.state.companion.status()
+
+    @app.post('/api/window/companion', dependencies=auth)
+    async def companion_settings(body: MouseControlRequest, request: Request):
+        local_attention(request)
+        if not companion_ready():
+            raise HTTPException(409, '请在 Windows 桌面 App 调整陪伴设置。')
+        try:
+            app.state.pet_preferences.save(companion=body.enabled)
+        except (ValueError, OSError) as error:
+            raise HTTPException(409, '无法保存陪伴设置。') from error
+        await interrupt_companion(clear=not body.enabled)
+        return app.state.companion.status()
 
     @app.post('/api/interaction', dependencies=auth)
     async def interaction(body: InteractionRequest, request: Request):
@@ -593,6 +662,7 @@ def create_app(settings=None, *, memory=None, transport=None):
         app.state.input_active_until = time.monotonic() + 6 if body.typing else 0.0
         if body.typing:
             await interrupt_proactive(keep_reply_context=True)
+            await interrupt_companion()
             if app.state.speech is not None and app.state.autonomy_last_decision is not None:
                 await asyncio.to_thread(app.state.speech.stop, 'autonomy')
         return {'yielding_to_input': body.typing, 'lease_seconds': 6 if body.typing else 0}
@@ -1067,6 +1137,7 @@ def create_app(settings=None, *, memory=None, transport=None):
             await app.state.visual_loop.interrupt_and_wait()
             await interrupt_autonomy('更新暂停主动任务')
             await interrupt_proactive()
+            await interrupt_companion()
             await app.state.cloud_tasks.pause()
             await app.state.cloud_sync.pause()
             await backup_training(only_if_data=True)
@@ -1099,6 +1170,7 @@ def create_app(settings=None, *, memory=None, transport=None):
             await app.state.visual_loop.interrupt_and_wait()
             await interrupt_autonomy('更新暂停主动任务')
             await interrupt_proactive()
+            await interrupt_companion()
             await app.state.cloud_tasks.pause()
             await app.state.cloud_sync.pause()
             await backup_training(only_if_data=True)

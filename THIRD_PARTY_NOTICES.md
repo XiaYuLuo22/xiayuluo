@@ -62,6 +62,8 @@ OpenCV wheel可包含FFmpeg等额外组件，不能只保留MIT/Apache简称：�
 
 中文模型采用官方 `vosk-model-small-cn-0.22`，已在官方 `https://alphacephei.com/vosk/models` 目录核对 Apache-2.0 许可，并与官方 model-list.json 发布大小/MD5 比对，固定归档 SHA-256。Vosk 上游原始 Apache 许可保留在 `tools/licenses/vosk-COPYING`，随双端构建复制；模型自带 README 原样保留。构建准备工具保留 HTTPS/哈希验证，不把这些校验冒称上游数字签名。来源与验收见 VOICE.md 和 tools/voice-sources.json。
 
+Windows 最终转写采用 FunAudioLLM 的 [SenseVoiceSmall](https://github.com/FunAudioLLM/SenseVoice) 与 [k2-fsa sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) 的 2024-07-17 INT8 转换。模型名称、来源、作者及 FunASR 模型协议随安装包保存。固定归档、权重和词表的 SHA-256 见 `tools/voice-sources.json`。 [模型协议](tools/sensevoice-model-license.txt)
+
 Windows 可选 [python-sounddevice](https://github.com/spatialaudio/python-sounddevice) 0.5.6（MIT，调用 PortAudio）和 [pyttsx3](https://github.com/nateshmbhat/pyttsx3) 2.99（MPL-2.0，使用系统 SAPI）。Windows 原始许可由打包脚本从实际依赖中收集；系统声音不随源码复制。独立 JVM 状态机测试使用 Kotlin 2.2.10（Apache-2.0）与 JUnit 4.13.2（EPL-1.0），不把测试依赖打进 APK。
 
 Windows 输入转换使用 [Python-SoXR 1.2.0](https://github.com/dofuuz/python-soxr/tree/v1.2.0)（LGPL-2.1-or-later，原始源码和构建说明在该版本中），分句使用 [webrtcvad-wheels 2.0.14.post1](https://pypi.org/project/webrtcvad-wheels/2.0.14.post1/)（MIT 与内含的 WebRTC 许可）。两者通过独立的 Python 原生扩展随 Windows 包提供，保留实际 wheel 的许可证和许可文本。Android 继续使用其原生音频实现。

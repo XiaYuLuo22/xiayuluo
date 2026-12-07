@@ -88,6 +88,9 @@ class DesktopVoice:
         self.url, self.token = url, token
         self.platform = platform or sys.platform
         self.model = Path(model) if model else model_directory()
+        self.sensevoice = self.model.parent / 'sensevoice-model'
+        self.engine = 'vosk'
+        self.engine_note = ''
         self.stop_event, self.lock = Event(), Lock()
         self.thread = None
         self.session = None
@@ -225,7 +228,8 @@ class DesktopVoice:
                 "phase": self.phase, "message": self.message, "session_id": self.session,
                 "mode": "conversation", "wake_word": None, "follow_up_seconds": None,
                 "autostart": self.autostart, "autostart_attempted": self.autostart_attempted,
-                "diagnostic": self.diagnostic, "capture": dict(self.capture)}
+                "diagnostic": self.diagnostic, "engine": self.engine, "engine_note": self.engine_note,
+                "capture": dict(self.capture)}
 
     def app_opened(self):
         """Called by the native window, never by headless service/UI polling."""
@@ -338,7 +342,7 @@ class DesktopVoice:
 
         pcm = PcmFrames(device['sample_rate'], device['channels'], device['dtype'])
         self.capture = {'device': device, 'frames': 0, 'level_dbfs': None, 'peak_dbfs': None,
-                        'partial': '', 'last_text': '', 'discontinuities': 0}
+                        'partial': '', 'last_text': '', 'utterance_active': False, 'discontinuities': 0}
         gate = ConversationGate()
         generation = self.speech_generation
         last_input = time.monotonic()
@@ -349,7 +353,7 @@ class DesktopVoice:
             self._clear_audio(samples)
             pcm.reset()
             phrase.reset()
-            self.capture.update(level_dbfs=None, partial='')
+            self.capture.update(level_dbfs=None, partial='', utterance_active=False)
 
         self.phase, self.message = 'listening', listening
         while not self.stop_event.is_set():
@@ -383,9 +387,11 @@ class DesktopVoice:
                                     peak_dbfs=max(dbfs, peak if peak is not None else SILENCE_DBFS))
                 transcript = phrase.feed(frame)
                 self.capture['partial'] = phrase.partial
+                self.capture['utterance_active'] = bool(getattr(phrase, 'duration', 0) or getattr(phrase, 'voiced', 0))
                 if transcript is None:
                     continue
                 self.capture['last_text'] = transcript
+                self.capture['final_engine'] = getattr(phrase, 'last_engine', 'vosk')
                 self.message = listening if transcript else '检测到声音，本句没有可用转写。'
                 if client is None or self.stop_event.is_set() or generation != self.speech_generation or overflow.is_set():
                     continue
@@ -417,12 +423,21 @@ class DesktopVoice:
         try:
             import sounddevice as sd
             import vosk
-            from .voice_audio import ASR_RATE, MicrophoneError, VoskPhrase, open_input
+            from .voice_audio import ASR_RATE, MicrophoneError, VoskPhrase, open_input, sensevoice_decoder
 
             reported_errors = (VoiceReplyError, MicrophoneError)
             vosk.SetLogLevel(-1)
             model = vosk.Model(str(self.model))
-            phrase = VoskPhrase(vosk.KaldiRecognizer(model, ASR_RATE))
+            final_decoder = None
+            self.engine, self.engine_note = 'vosk', ''
+            if (self.sensevoice / 'model.int8.onnx').is_file():
+                try:
+                    final_decoder = sensevoice_decoder(self.sensevoice)
+                except (ImportError, OSError, RuntimeError, ValueError):
+                    self.engine_note = 'SenseVoice 加载失败，当前使用 Vosk。'
+                else:
+                    self.engine = 'sensevoice'
+            phrase = VoskPhrase(vosk.KaldiRecognizer(model, ASR_RATE), final_decoder=final_decoder)
             if self.stop_event.is_set():
                 return
             samples = Queue(maxsize=64)
@@ -467,7 +482,7 @@ class DesktopVoice:
                     stream.close()
                 except Exception:
                     pass
-            self.capture.update(level_dbfs=None, partial='', last_text='')
+            self.capture.update(level_dbfs=None, partial='', last_text='', utterance_active=False)
             if self.speech is not None:
                 self.speech.stop(source='voice')
                 self.speech.block_background(False)

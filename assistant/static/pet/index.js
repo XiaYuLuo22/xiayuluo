@@ -1,3 +1,5 @@
+import { syncPetRegion } from './region.js';
+
 const pet = document.querySelector('#pet-character');
 const room = document.querySelector('#room-stage');
 const canvas = pet.querySelector('canvas');
@@ -5,6 +7,8 @@ const reaction = document.querySelector('#pet-reaction');
 const hint = document.querySelector('#pet-hint');
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const idleMotions = ['mtn_01', 'sample_01'];
+const companionMotions = { wave: 'mtn_04', open_arms: 'mtn_02', tilt: 'mtn_03', heart: 'special_01',
+  rainbow: 'special_02', rabbit: 'special_03', orb: 'sample_01', sway: 'mtn_01' };
 const reactions = [
   ['mtn_04', '嗨。'],
   ['mtn_02', '我在。'],
@@ -18,6 +22,13 @@ let nextReaction = 0;
 let pettedAt = -Infinity;
 let reactionTimer;
 let dragOrigin;
+
+room.addEventListener('companion-motion', (event) => {
+  if (reducedMotion.matches || !visible || document.hidden || !renderer) return;
+  idleSeconds = 0;
+  if (Object.hasOwn(companionMotions, event.detail)) renderer.playMotion(companionMotions[event.detail]);
+  if (event.detail === 'still') renderer.stopMotion();
+});
 
 pet.addEventListener('pointerdown', (event) => {
   dragOrigin = undefined;
@@ -107,6 +118,7 @@ function animate() {
     }
     canvas.hidden = false;
     pet.dataset.animated = 'true';
+    syncPetRegion(canvas);
   } catch {
     showPoster();
   }

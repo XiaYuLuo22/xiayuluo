@@ -429,6 +429,10 @@ function renderRoomVoice(info) {
   indicator.title = info?.message || info?.reason || indicator.textContent;
   $('#room-voice-action-label').textContent = voiceRunning ? '停止监听' : info?.available ? '开启语音' : '语音设置';
   $('#room-stage').dataset.voice = info?.running ? info.phase : 'off';
+  const engine = $('#voice-engine');
+  engine.hidden = !info?.running;
+  engine.textContent = info?.engine_note || (info?.engine === 'sensevoice'
+    ? '本机转写 · SenseVoice 最终稿，Vosk 临时稿' : '本机转写 · Vosk');
 }
 
 function renderVoiceCapture(info) {
@@ -815,12 +819,14 @@ function renderDesktopPet(info) {
   button.disabled = !desktopPet.available || !!desktopPetTransition;
   button.title = desktopPet.enabled ? '' : '置顶桌宠（F8），拖动人物可移动';
   $('#desktop-pet-label').textContent = desktopPet.enabled ? '回到房间' : '桌宠模式';
+  $('#desktop-pet-preferences').hidden = !desktopPet.size;
+  if (desktopPet.size) $('#desktop-pet-size').value = desktopPet.size;
 }
-async function setDesktopPet(enabled) {
+async function setDesktopPet(enabled, size) {
   if (desktopPetTransition) await desktopPetTransition;
-  if (desktopPet.enabled === enabled) return;
+  if (desktopPet.enabled === enabled && (!size || size === desktopPet.size)) return;
   desktopPetVersion += 1;
-  desktopPetTransition = post('/api/window/desktop-pet', { enabled }).then(renderDesktopPet);
+  desktopPetTransition = post('/api/window/desktop-pet', size ? { enabled, size } : { enabled }).then(renderDesktopPet);
   $('#desktop-pet-toggle').disabled = true;
   try { await desktopPetTransition; }
   finally {
@@ -832,6 +838,78 @@ async function setDesktopPet(enabled) {
 $('#desktop-pet-toggle').addEventListener('click', guarded(async () => {
   await setDesktopPet(!desktopPet.enabled);
   if (desktopPet.enabled) $('#pet-character').focus({ preventScroll: true });
+}));
+$('#desktop-pet-size').addEventListener('change', guarded(async (event) => {
+  try { await setDesktopPet(desktopPet.enabled, event.target.value); }
+  finally { event.target.value = desktopPet.size; }
+}));
+$('#pet-character').addEventListener('wheel', (event) => {
+  if (!event.ctrlKey || !desktopPet.enabled || !desktopPet.size) return;
+  event.preventDefault();
+  if (desktopPetTransition || !event.deltaY) return;
+  const sizes = ['small', 'medium', 'large'];
+  const size = sizes[sizes.indexOf(desktopPet.size) - Math.sign(event.deltaY)];
+  if (size) void guarded(() => setDesktopPet(true, size))();
+}, { passive: false });
+
+async function startDesktopPet() {
+  for (let attempt = 0; attempt < 16 && desktopPet.start_on_launch && state.view === 'home'; attempt += 1) {
+    if (desktopPet.available) {
+      await setDesktopPet(true);
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await refreshStatus();
+  }
+}
+
+let companionPoll = false, companionVersion = 0, lastCompanionTurn = 0, companionTimer;
+function renderCompanion(info) {
+  $('#companion-enabled').checked = info.enabled;
+  $('#companion-enabled').disabled = !info.available;
+  $('#companion-status').textContent = !info.available ? '桌宠正在准备。'
+    : !info.enabled ? '主动陪伴已暂停。'
+    : info.failure || (info.thinking ? '夏鱼洛正在想下一句话…' : '主动陪伴运行中。');
+  const stage = $('#room-stage');
+  const bubble = $('#pet-utterance');
+  if (!info.enabled) {
+    clearTimeout(companionTimer);
+    bubble.hidden = true;
+    return;
+  }
+  if (!info.last || info.last.id <= lastCompanionTurn) return;
+  lastCompanionTurn = info.last.id;
+  stage.dispatchEvent(new CustomEvent('companion-motion', { detail: info.last.motion }));
+  clearTimeout(companionTimer);
+  bubble.textContent = info.last.message;
+  bubble.hidden = !info.last.message;
+  if (!bubble.hidden) {
+    void refreshSpeech();
+    companionTimer = setTimeout(() => { bubble.hidden = true; }, 10000);
+  }
+}
+async function refreshCompanion() {
+  if (!state.token || !desktopPet.size || companionPoll || document.hidden) return;
+  companionPoll = true;
+  const version = companionVersion;
+  try {
+    const info = await json('/api/window/companion');
+    if (version === companionVersion) renderCompanion(info);
+  } catch {
+    if (version === companionVersion) $('#companion-status').textContent = '陪伴状态暂不可用。';
+  } finally { companionPoll = false; }
+}
+$('#companion-enabled').addEventListener('change', guarded(async (event) => {
+  const version = ++companionVersion;
+  event.target.disabled = true;
+  try {
+    const info = await post('/api/window/companion', { enabled: event.target.checked });
+    if (version === companionVersion) renderCompanion(info);
+  } catch (error) {
+    event.target.disabled = false;
+    void refreshCompanion();
+    throw error;
+  }
 }));
 
 async function refreshSettings() {
@@ -1676,6 +1754,9 @@ guarded(async () => {
   void refreshSpeech();
   setInterval(() => void refreshSpeech(), 2000);
   await refreshStatus();
+  await startDesktopPet().catch((error) => toast(error.message));
+  void refreshCompanion();
+  setInterval(() => void refreshCompanion(), 1000);
   if (state.view === 'settings') await refreshSettings();
   const sessions = await refreshSessions(); if (sessions.length) await loadSession(sessions[0].id, { navigate: false });
   if (state.view === 'home') await renderTasks().catch(() => { $('#room-task-count').hidden = true; });

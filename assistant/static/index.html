@@ -49,6 +49,7 @@
       <section id="view-home" class="view room-view" aria-labelledby="room-title">
         <div class="room-layout">
           <div class="room-stage" id="room-stage">
+            <p id="pet-utterance" aria-live="polite" hidden></p>
             <div class="room-stage-copy">
               <h1 id="room-title">夏鱼洛</h1>
               <p class="room-presence" id="room-voice-status" role="status" data-state="idle">正在核实语音状态</p>
@@ -190,7 +191,15 @@
 
       <section id="view-settings" class="view content-view" hidden>
         <div class="page-heading"><div><div class="eyebrow">SETTINGS</div><h1>设置</h1><p>常用开关直接调整，细节按需展开。</p></div><button id="refresh-status" class="secondary-button">刷新状态</button></div>
-        <div class="settings-card"><h2>对话连接</h2><label for="chat-provider">日常对话来源</label> <select id="chat-provider"><option value="auto">自动：遵循电脑默认配置</option><option value="codex">Codex · ChatGPT 登录，无需 API 密钥</option><option value="api">模型 API · 单独配置密钥</option></select><p id="codex-connection" role="status">启动后自动检测官方 CLI 的 ChatGPT 登录…</p><button id="connect-codex" class="secondary-button">重新检测 Codex</button><details id="connection-help" class="settings-details"><summary>连接说明与首次安装</summary><p>日常对话默认使用官方 Codex，凭据为本机 CLI 的 ChatGPT 登录，使用账号的 Codex 额度。</p><p>独立模型 API 服务商：<strong id="api-service-host">正在读取…</strong>。在本机设置 <code>ASSISTANT_MODEL_KEY</code> 或 <code>OPENAI_API_KEY</code>，费用由所选服务商的 API 账户承担。语音转写目前使用本地 Vosk。</p><p>ChatGPT / Codex 桌面窗口是否打开不作为连接依据。首次需安装官方 Codex CLI 并通过 codex login 选择 ChatGPT 登录；以后复用其官方登录，无需每次配置。检测不发送聊天、不消耗模型 API、不读取 Cookie 或复制令牌。登录已识别不等于服务网络及额度已验证，实际回复时仍重新校验。保留你显式选择的 API 来源，不会偷偷切换或失败回退付费 API。</p><p>默认同意时，发送后把近期会话及相关记忆交给 Codex 回复，手机也无需到电脑逐轮确认。仍受会员额度限制，不保证逐字输出。普通问答不需要 CODEX_WORKSPACE；编程模式仍需指定项目目录。</p><p>先安装官方 <code>npm install -g @openai/codex</code>，再执行 <code>codex login</code> 并选择 ChatGPT 登录。</p></details></div>
+        <div class="settings-card" id="desktop-pet-preferences" hidden>
+          <h2>桌宠</h2>
+          <label for="desktop-pet-size">人物大小</label>
+          <select id="desktop-pet-size"><option value="small">小</option><option value="medium">中</option><option value="large">大</option></select>
+          <label><input id="companion-enabled" type="checkbox"> 主动陪伴聊天</label>
+          <p id="companion-status" role="status"></p>
+          <p>空闲时使用 Codex 的 ChatGPT 登录生成短句和动作。按住 Ctrl 滚动桌宠也可调整大小。</p>
+        </div>
+        <div class="settings-card"><h2>对话连接</h2><label for="chat-provider">日常对话来源</label> <select id="chat-provider"><option value="auto">自动：遵循电脑默认配置</option><option value="codex">Codex · ChatGPT 登录，无需 API 密钥</option><option value="api">模型 API · 单独配置密钥</option></select><p id="codex-connection" role="status">启动后自动检测官方 CLI 的 ChatGPT 登录…</p><button id="connect-codex" class="secondary-button">重新检测 Codex</button><details id="connection-help" class="settings-details"><summary>连接说明与首次安装</summary><p>日常对话默认使用官方 Codex，凭据为本机 CLI 的 ChatGPT 登录，使用账号的 Codex 额度。</p><p>独立模型 API 服务商：<strong id="api-service-host">正在读取…</strong>。在本机设置 <code>ASSISTANT_MODEL_KEY</code> 或 <code>OPENAI_API_KEY</code>，费用由所选服务商的 API 账户承担。Windows 使用本地 SenseVoice 转写最终稿，并用 Vosk 显示临时文字。</p><p>ChatGPT / Codex 桌面窗口是否打开不作为连接依据。首次需安装官方 Codex CLI 并通过 codex login 选择 ChatGPT 登录；以后复用其官方登录，无需每次配置。检测不发送聊天、不消耗模型 API、不读取 Cookie 或复制令牌。登录已识别不等于服务网络及额度已验证，实际回复时仍重新校验。保留你显式选择的 API 来源，不会偷偷切换或失败回退付费 API。</p><p>默认同意时，发送后把近期会话及相关记忆交给 Codex 回复，手机也无需到电脑逐轮确认。仍受会员额度限制，不保证逐字输出。普通问答不需要 CODEX_WORKSPACE；编程模式仍需指定项目目录。</p><p>先安装官方 <code>npm install -g @openai/codex</code>，再执行 <code>codex login</code> 并选择 ChatGPT 登录。</p></details></div>
         <div class="settings-card"><h2>执行方式</h2><label for="approval-mode">应用内确认</label> <select id="approval-mode"><option value="auto">默认同意 · 自动执行已配置工具</option><option value="manual">逐次确认</option></select><p id="automation-status" role="status"></p><details class="settings-details"><summary>权限与停止说明</summary><p>自动模式会直接发送聊天上下文、执行指定项目的 Codex 任务、有效截图点击及用户要求的记忆保存。可能修改文件或发生不可撤回的点击。此授权仅针对本机已配置权限，不关闭沙箱或设备校验；操作仍可停止，已发生的变更不会撤回。麦克风仍需系统权限，可随时停止。系统授权、账号登录和安装器提示仍由系统控制。</p></details></div>
         <div class="settings-card preference-card"><div><h2>开发者模式</h2><p>显示运行指标、事件日志、工具参数和检查面板。默认关闭。</p></div><label class="switch"><input id="developer-mode" type="checkbox" role="switch" aria-label="开发者模式"><span aria-hidden="true"></span></label></div>
         <details id="connection-status-details" class="settings-card"><summary>各项连接状态</summary><div id="settings-status" class="settings-status"></div></details>
@@ -238,7 +247,7 @@
           </details>
         </div>
         <div class="settings-card preference-card"><div><h2>主动聊天与活动感知</h2><p id="proactive-status" role="status" aria-live="polite">正在读取主动建议状态…</p><details id="proactive-details" class="settings-details"><summary>观察范围、活动摘要与隐私</summary><p>每次启动默认关闭，与鼠标控制完全独立。开启后检查主屏幕当前前台窗口的可见区域，有新变化且适合插话时才自然说一句、提问或建议，不按固定时间轮流说话。需要分析时缩图发送给所选 Codex 或视觉 API，可能消耗服务额度；用户输入和停止优先。不是持续录像，也不能理解锁屏、安全界面或所有活动，不会自动点击或执行工具。</p><p>活动摘要可为本机对话提供不可信背景，不作为任务或操作授权，不自动写入四级记忆或云同步。常见隐私/密码窗口会尽力跳过，但无法识别所有敏感内容；处理私人信息前请关闭，关闭清除短期上下文。原始截图不保存为历史或训练数据。</p><button type="button" id="refresh-activity-context" class="secondary-button">查看短期活动摘要</button><p id="activity-context" role="status" aria-live="polite">尚未读取；没有活动摘要不代表已经理解当前屏幕。</p></details></div><label class="switch"><input id="proactive-setting" type="checkbox" role="switch" aria-label="主动建议" disabled><span aria-hidden="true"></span></label></div>
-        <div class="settings-card"><h2>语音对话 · 夏鱼洛</h2><p id="voice-status" role="status" aria-live="polite">正在读取语音状态…</p><button id="voice-start" class="primary-button">手动开启语音对话</button> <button id="voice-stop" class="secondary-button">停止监听</button> <button id="voice-session" class="secondary-button" hidden>查看语音对话</button>
+        <div class="settings-card"><h2>语音对话 · 夏鱼洛</h2><p id="voice-status" role="status" aria-live="polite">正在读取语音状态…</p><p id="voice-engine" hidden></p><button id="voice-start" class="primary-button">手动开启语音对话</button> <button id="voice-stop" class="secondary-button">停止监听</button> <button id="voice-session" class="secondary-button" hidden>查看语音对话</button>
           <div id="voice-input-controls" hidden>
             <div class="control-actions">
               <label for="voice-input">麦克风</label>

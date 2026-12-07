@@ -21,6 +21,8 @@ import httpx
 import uvicorn
 
 from .config import Settings
+from .companion import PET_SIZES
+from .pet_region import apply_region, clear_region, validate_runs
 from .server import create_app
 from .single_instance import SingleInstance
 from .speech import NativeSpeech
@@ -230,15 +232,80 @@ def set_pet_backdrop(form, compact):
         raise OSError('Windows could not update the desktop pet backdrop.')
 
 
-def desktop_pet_controller(window):
+def desktop_pet_controller(window, initial_size='medium'):
     room_placement = None
     pet_location = None
     watching_theme = False
+    pet_size = initial_size
+    shape_generation = 0
+
+    def queue_gui(callback):
+        from System import Action
+
+        result = Future()
+
+        def run():
+            if result.set_running_or_notify_cancel():
+                try:
+                    result.set_result(callback(window.native))
+                except Exception as error:
+                    result.set_exception(error)
+
+        window.native.BeginInvoke(Action(run))
+        return result
+
+    def clip_window(width, height, runs):
+        validate_runs(width, height, runs)
+        generation = shape_generation
+
+        def apply(form):
+            return (room_placement is not None and generation == shape_generation
+                    and apply_region(form, width, height, runs))
+
+        result = queue_gui(apply)
+        try:
+            return result.result(timeout=1)
+        except TimeoutError:
+            result.cancel()
+            return False
+
+    window.expose(clip_window)
+
+    def fit_pet(form, screen, position=None):
+        from System.Drawing import Point
+
+        area = screen.WorkingArea
+        width, height = PET_SIZES[pet_size]
+        dpi_scale = max(1, form.DeviceDpi) / 96
+        fit = min(1, area.Width / (width * dpi_scale), area.Height / (height * dpi_scale))
+        window.resize(round(width * fit), round(height * fit))
+        x = position.X if position is not None else area.Right - form.Width - 16
+        y = position.Y if position is not None else area.Top + 16
+        form.Location = Point(max(area.Left, min(x, area.Right - form.Width)),
+                              max(area.Top, min(y, area.Bottom - form.Height)))
+
+    async def resize(size):
+        from System.Windows.Forms import Screen
+
+        def apply(form):
+            nonlocal pet_size, shape_generation
+            old = pet_size
+            pet_size = size
+            try:
+                if room_placement is not None:
+                    position = form.Location
+                    shape_generation += 1
+                    fit_pet(form, Screen.FromPoint(position), position)
+            except Exception:
+                pet_size = old
+                raise
+
+        await asyncio.wait_for(asyncio.wrap_future(queue_gui(apply)), timeout=3)
 
     async def set_mode(enabled):
         from System import Action
         from Microsoft.Win32 import SystemEvents
-        from System.Drawing import Color, Point
+        from System.Drawing import Color, Size
         from System.Windows.Forms import FormBorderStyle, FormWindowState, MenuStrip, Screen
 
         form = window.native
@@ -260,8 +327,9 @@ def desktop_pet_controller(window):
             SystemEvents.UserPreferenceChanged -= theme_changed
 
         def restore(placement, compact=False):
-            bounds, state, maximize_box, on_top, style, background, web_background, menus = placement
+            bounds, state, maximize_box, on_top, style, background, web_background, menus, min_size = placement
             form.WindowState = FormWindowState.Normal
+            form.MinimumSize = min_size
             form.FormBorderStyle = style
             form.BackColor = background
             form.webview.DefaultBackgroundColor = web_background
@@ -275,7 +343,7 @@ def desktop_pet_controller(window):
             form.Invalidate(True)
 
         def apply():
-            nonlocal room_placement, pet_location, watching_theme
+            nonlocal room_placement, pet_location, watching_theme, shape_generation
             if not result.set_running_or_notify_cancel():
                 return
             before = None
@@ -284,10 +352,10 @@ def desktop_pet_controller(window):
                 bounds = form.Bounds if state == FormWindowState.Normal else form.RestoreBounds
                 menus = [(control, control.Visible) for control in form.Controls if isinstance(control, MenuStrip)]
                 before = (bounds, state, form.MaximizeBox, window.on_top, form.FormBorderStyle, form.BackColor,
-                          form.webview.DefaultBackgroundColor, menus)
+                          form.webview.DefaultBackgroundColor, menus, form.MinimumSize)
+                shape_generation += 1
                 if enabled:
                     screen = Screen.FromPoint(pet_location) if pet_location is not None else Screen.FromControl(form)
-                    area = screen.WorkingArea
                     form.WindowState = FormWindowState.Normal
                     form.MaximizeBox = False
                     form.FormBorderStyle = getattr(FormBorderStyle, 'None')
@@ -295,11 +363,8 @@ def desktop_pet_controller(window):
                         menu.Visible = False
                     form.BackColor = Color.Black
                     form.webview.DefaultBackgroundColor = Color.FromArgb(0, 0, 0, 0)
-                    window.resize(380, 480)
-                    x = pet_location.X if pet_location is not None else area.Right - form.Width - 16
-                    y = pet_location.Y if pet_location is not None else area.Top + 16
-                    form.Location = Point(max(area.Left, min(x, area.Right - form.Width)),
-                                          max(area.Top, min(y, area.Bottom - form.Height)))
+                    form.MinimumSize = Size(0, 0)
+                    fit_pet(form, screen, pet_location)
                     window.on_top = True
                     set_pet_backdrop(form, True)
                     if not watching_theme:
@@ -311,6 +376,7 @@ def desktop_pet_controller(window):
                     room_placement = before
                 else:
                     location = form.Location
+                    clear_region(form)
                     restore(room_placement)
                     room_placement = None
                     pet_location = location
@@ -327,7 +393,7 @@ def desktop_pet_controller(window):
         form.BeginInvoke(Action(apply))
         await asyncio.wait_for(asyncio.wrap_future(result), timeout=3)
 
-    return set_mode
+    return set_mode, resize
 
 
 def run_window(settings, config_file, *, webview_module=None, debug=False, instance=None):
@@ -355,7 +421,9 @@ def run_window(settings, config_file, *, webview_module=None, debug=False, insta
         if window is None:
             raise RuntimeError("无法创建桌面窗口。")
         if sys.platform == "win32":
-            service.app.state.set_desktop_pet = desktop_pet_controller(window)
+            service.app.state.set_desktop_pet, service.app.state.resize_desktop_pet = desktop_pet_controller(
+                window, service.app.state.pet_preferences.size)
+            service.app.state.desktop_pet_start_pending = True
         if sys.platform == "win32" and getattr(sys, "frozen", False):
             install_dir = Path(sys.executable).resolve().parent
             # Never swap an installation containing configured memory/config data.

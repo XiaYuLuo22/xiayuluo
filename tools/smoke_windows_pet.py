@@ -88,6 +88,18 @@ def verify_transparency(user32, bounds, evidence):
                 raise RuntimeError(f'The native window did not draw bubble {index + 1} beside Mao.')
         if evidence:
             frame.save(evidence / 'windows-pet-transparency.png')
+        clicks = []
+        backdrop.bind('<Button-1>', lambda event: clicks.append((event.x_root, event.y_root)))
+        for point in ((left + 8, top + 8), (right - 9, bottom - 9)):
+            user32.SetCursorPos(*point)
+            user32.mouse_event(0x0002, 0, 0, 0, 0)
+            user32.mouse_event(0x0004, 0, 0, 0, 0)
+            deadline = time.monotonic() + 2
+            while point not in clicks and time.monotonic() < deadline:
+                backdrop.update()
+                time.sleep(.05)
+            if point not in clicks:
+                raise RuntimeError('The installed pet intercepted a click in its transparent area.')
         return len(bubbles)
     finally:
         backdrop.destroy()
@@ -129,10 +141,10 @@ def verify_animation(user32, bounds, evidence):
     y = top + round(height * .34)
     threshold = [0] * 24 + [255] * 232
     for _ in range(8):
-        user32.SetCursorPos(left + round(width * .27), y)
+        user32.SetCursorPos(left + round(width * .52), y)
         time.sleep(.29)
         before = ImageGrab.grab(bbox=face, all_screens=True).convert('RGB')
-        user32.SetCursorPos(left + round(width * .73), y)
+        user32.SetCursorPos(left + round(width * .62), y)
         time.sleep(.29)
         after = ImageGrab.grab(bbox=face, all_screens=True).convert('RGB')
         different = ImageChops.difference(before, after).convert('L').point(threshold).histogram()[255]
@@ -207,7 +219,7 @@ def verify(executable, version, evidence=None):
                             runtime = bootstrap['status']['runtime']
                             if runtime['version'] != version or runtime['presentation'] != 'desktop':
                                 raise RuntimeError('Unexpected native app version or presentation.')
-                            if runtime['desktop_pet']['available']:
+                            if runtime['desktop_pet']['available'] and runtime['desktop_pet']['enabled']:
                                 break
                         except httpx.HTTPError:
                             pass
@@ -216,6 +228,10 @@ def verify(executable, version, evidence=None):
                     raise RuntimeError('The installed app did not show its Windows desktop window.')
 
                 client.headers['X-Assistant-Token'] = bootstrap['token']
+                automatic = window_status(user32, handle)
+                if automatic['caption'] or not automatic['topmost']:
+                    raise RuntimeError('Windows launch did not enter the native desktop pet.')
+                change_mode(client, user32, handle, enabled=False)
                 original = window_status(user32, handle)
                 change_mode(client, user32, handle, enabled=True)
                 compact = window_status(user32, handle)
@@ -225,13 +241,21 @@ def verify(executable, version, evidence=None):
                 animation = verify_animation(user32, compact['bounds'], evidence)
                 moved = verify_drag(user32, handle, compact['bounds'])
                 bubbles = verify_transparency(user32, moved['bounds'], evidence)
+                path = '/api/window/desktop-pet'
+                client.post(path, json={'enabled': True, 'size': 'small'}).raise_for_status()
+                small = window_status(user32, handle)['logical_size']
+                client.post(path, json={'enabled': True, 'size': 'large'}).raise_for_status()
+                large = window_status(user32, handle)['logical_size']
+                if not small[0] < width < large[0] or not small[1] < height < large[1]:
+                    raise RuntimeError(f'The pet did not resize at the two presets: {small}, {large}')
                 change_mode(client, user32, handle, enabled=False)
                 restored = window_status(user32, handle)
                 if restored != original or owned_window(user32, process.pid) != handle:
                     raise RuntimeError(f'The original window placement was not restored: {original} -> {restored}.')
                 return {'normal_size': original['logical_size'], 'pet_size': compact['logical_size'],
                         'pet_topmost': True, 'frameless': True, 'dragged': True, 'transparent_corners': True,
-                        'floating_controls': bubbles, 'same_window_restored': True, **animation}
+                        'floating_controls': bubbles, 'same_window_restored': True, 'started_in_pet': True,
+                        'click_through': True, 'size_presets': [small, compact['logical_size'], large], **animation}
         except Exception as error:
             log = directory / 'memory/desktop.log'
             if log.is_file():

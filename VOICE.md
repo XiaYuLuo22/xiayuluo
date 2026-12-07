@@ -48,7 +48,7 @@ Vosk 中文识别在本地内存处理，只有最终识别文字经本机受控
 
 ## 构建与验收
 
-Windows 源码依赖：`python -m pip install -c requirements.lock -e ".[app,desktop,voice]"`。项目根运行 `python tools/prepare_voice_model.py` 准备官方 `vosk-model-small-cn-0.22`。构建脚本打包模型，不在 App 启动时下载；缺少模型时禁用开启并拒绝分发构建。
+Windows 源码依赖用 `python -m pip install -c requirements.lock -e ".[app,desktop,voice]"` 安装。项目根运行 `python tools/prepare_voice_model.py` 准备 Vosk 中文模型，并运行 `python -m tools.prepare_sensevoice` 准备 SenseVoice INT8。Windows 安装包包含两种模型，Vosk 处理临时转写，SenseVoice 在停顿后处理整句，空结果时使用 Vosk 最终稿。音频留在本机内存。
 
 模型上游为 Apache-2.0。`tools/voice-sources.json` 固定 SHA-256，下载保留 HTTPS/TLS 并限制大小、路径，拒绝覆盖已有模型。归档 SHA-256：`3af8b0e7e0f835ae9d414ce5df580237a3cfb08d586c9fbbb0f7ff29ad5b14ba`，官方目录发布大小 43,898,754 字节及 MD5 曾独立比对；这些校验不是上游数字签名。可用 `--archive` 使用已有可信归档，不可用假模型绕过构建。
 

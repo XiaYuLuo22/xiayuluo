@@ -15,7 +15,7 @@ def run():
             import sounddevice  # Verify the bundled PortAudio DLL without opening any device.
             import vosk
             from assistant.voice import model_directory
-            from assistant.voice_audio import ASR_RATE, PcmFrames, VoskPhrase
+            from assistant.voice_audio import ASR_RATE, PcmFrames, VoskPhrase, sensevoice_decoder
 
             vosk.SetLogLevel(-1)
             model = vosk.Model(str(model_directory()))
@@ -23,6 +23,9 @@ def run():
             frames = PcmFrames(48000, 2).feed(bytes(48000 * 4))
             if not frames or any(phrase.feed(frame) is not None for frame in frames):
                 raise RuntimeError('Packaged microphone resampling or silence recognition failed.')
+            decode = sensevoice_decoder(model_directory().parent / 'sensevoice-model')
+            if not isinstance(decode(b''.join(frames)), str):
+                raise RuntimeError('Packaged SenseVoice final decoding failed.')
         return main()
     except BaseException:
         # This diagnostic is only for an isolated build smoke run. Normal user

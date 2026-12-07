@@ -84,6 +84,28 @@ def test_phrase_keeps_early_onset_shows_partial_and_joins_short_pause():
     assert phrase.partial == '' and len(resets) == 2
 
 
+@pytest.mark.parametrize(('precise', 'expected', 'engine'), [
+    ('打开 E 盘', '打开 E 盘', 'sensevoice'), ('', '打 开 一 盘'.replace(' ', ''), 'vosk'),
+])
+def test_final_decoder_receives_the_entire_bounded_utterance(precise, expected, engine):
+    quiet, voiced = bytes(FRAME_BYTES), b'\x01' * FRAME_BYTES
+    decoded = []
+
+    def finalize(pcm):
+        decoded.append(bytes(pcm))
+        return precise
+
+    recognizer = SimpleNamespace(Reset=lambda: None, AcceptWaveform=lambda _: False,
+                                 PartialResult=lambda: '{"partial":"打 开"}',
+                                 FinalResult=lambda: '{"text":"打 开 一 盘"}')
+    phrase = VoskPhrase(recognizer, is_speech=lambda frame, _: frame == voiced, final_decoder=finalize)
+    utterance = [quiet] * 3 + [voiced] * 6 + [quiet] * 12 + [voiced] * 6 + [quiet] * 50
+    assert all(phrase.feed(frame) is None for frame in utterance[:-1])
+    assert phrase.partial == '打开'
+    assert phrase.feed(utterance[-1]) == expected
+    assert decoded == [b''.join(utterance)] and phrase.last_engine == engine and phrase.duration == 0
+
+
 def test_float_only_device_is_opened_and_converted_to_vosk_pcm():
     def check(dtype, **_):
         if dtype != 'float32':

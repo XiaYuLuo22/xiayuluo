@@ -13,10 +13,9 @@ import time
 import unicodedata
 import wave
 
-import numpy as np
 import webrtcvad
 
-from assistant.voice_audio import ASR_RATE, FRAME_BYTES, FRAME_MS, PcmFrames, VoskPhrase, clean_transcript
+from assistant.voice_audio import ASR_RATE, FRAME_BYTES, FRAME_MS, PcmFrames, VoskPhrase, clean_transcript, decode_sensevoice as sensevoice_pcm
 
 
 def normalize(text, *, han_only=False):
@@ -47,7 +46,7 @@ def read_wav(path):
     return frames[:math.ceil(length * 1000 / (rate * FRAME_MS))]
 
 
-def replay_vosk(model, frames, *, baseline=False):
+def replay_vosk(model, frames, *, baseline=False, final_decoder=None):
     import vosk
 
     decoder = vosk.KaldiRecognizer(model, ASR_RATE)
@@ -62,7 +61,7 @@ def replay_vosk(model, frames, *, baseline=False):
 
         block_ms = 250
     else:
-        phrase = VoskPhrase(decoder)
+        phrase = VoskPhrase(decoder, final_decoder=final_decoder)
         chunks, feed, block_ms = frames, phrase.feed, FRAME_MS
     outputs = []
     compute_ms = clock_ms = 0.0
@@ -81,13 +80,9 @@ def replay_vosk(model, frames, *, baseline=False):
 
 def decode_sensevoice(decoder, frames, end_ms):
     # The offline model receives the same clip when the one-second endpoint closes.
-    waveform = np.frombuffer(b''.join(frames), dtype='<i2').astype(np.float32) / 32768
     start = time.perf_counter()
-    stream = decoder.create_stream()
-    stream.accept_waveform(ASR_RATE, waveform)
-    decoder.decode_stream(stream)
+    text = clean_transcript(sensevoice_pcm(decoder, b''.join(frames)))
     compute_ms = (time.perf_counter() - start) * 1000
-    text = clean_transcript(stream.result.text)
     return text, compute_ms, max(len(frames) * FRAME_MS, end_ms + 1000) + compute_ms if text else None
 
 
@@ -140,6 +135,9 @@ def run(manifest, vosk_dir, sensevoice_model, sensevoice_tokens):
                     tokens=str(sensevoice_tokens), language='zh', use_itn=False, num_threads=2)
         loaded['sensevoice_int8'] = round((time.perf_counter() - start) * 1000, 1)
         decoders['sensevoice_int8'] = lambda frames, end: decode_sensevoice(sensevoice, frames, end)
+        if vosk_dir:
+            decoders['sensevoice_desktop'] = lambda frames, end: replay_vosk(
+                model, frames, final_decoder=lambda pcm: sensevoice_pcm(sensevoice, pcm))
 
     results = {name: [] for name in decoders}
     for line in manifest.read_text(encoding='utf-8').splitlines():

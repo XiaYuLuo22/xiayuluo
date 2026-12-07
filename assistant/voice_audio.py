@@ -127,19 +127,24 @@ def clean_transcript(text):
 
 class VoskPhrase:
     """Join Vosk endpoints until one second of VAD silence ends the phrase."""
-    def __init__(self, recognizer, is_speech=None):
+    def __init__(self, recognizer, is_speech=None, *, final_decoder=None):
         self.recognizer = recognizer
         self.is_speech = is_speech or webrtcvad.Vad(1).is_speech
+        self.final_decoder = final_decoder
+        self.last_engine = 'vosk'
         self.reset()
 
     def reset(self):
         self.recognizer.Reset()
         self.pre_roll = deque(maxlen=10)
         self.parts = []
+        self.pcm = bytearray()
         self.voiced = self.silence = self.duration = 0
         self.partial = ''
 
     def _accept(self, frame):
+        if self.final_decoder is not None:
+            self.pcm.extend(frame)
         if self.recognizer.AcceptWaveform(frame):
             self.parts.append(json.loads(self.recognizer.Result()).get('text', ''))
 
@@ -160,9 +165,37 @@ class VoskPhrase:
         if self.silence >= 1000 // FRAME_MS or self.duration >= 30000 // FRAME_MS:
             self.parts.append(json.loads(self.recognizer.FinalResult()).get('text', ''))
             result = clean_transcript(' '.join(self.parts))
+            self.last_engine = 'vosk'
+            if self.final_decoder is not None:
+                try:
+                    precise = clean_transcript(self.final_decoder(self.pcm))
+                except (RuntimeError, ValueError):
+                    precise = ''
+                if precise:
+                    result, self.last_engine = precise, 'sensevoice'
             self.reset()
             return result
         if self.duration % 5 == 0:
             partial = json.loads(self.recognizer.PartialResult()).get('partial', '')
             self.partial = clean_transcript(' '.join([*self.parts, partial]))
         return None
+
+
+def decode_sensevoice(recognizer, pcm):
+    samples = np.frombuffer(pcm, dtype='<i2').astype(np.float32) / 32768
+    stream = recognizer.create_stream()
+    stream.accept_waveform(ASR_RATE, samples)
+    recognizer.decode_stream(stream)
+    return stream.result.text or ''
+
+
+def sensevoice_decoder(directory):
+    from sherpa_onnx import OfflineRecognizer
+    recognizer = OfflineRecognizer.from_sense_voice(
+        model=str(directory / 'model.int8.onnx'), tokens=str(directory / 'tokens.txt'),
+        language='zh', use_itn=False, num_threads=2)
+
+    def decode(pcm):
+        return decode_sensevoice(recognizer, pcm)
+
+    return decode
