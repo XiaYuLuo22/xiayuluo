@@ -45,7 +45,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install the verifier's dependencies
-        run: python -m pip install -c requirements.lock -e .
+        run: python -m pip install -c requirements.lock -e . Pillow
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
@@ -91,6 +91,10 @@ jobs:
             Write-Output "::notice title=Windows main test suite::tests=$($suite.tests), skipped=$($suite.skipped), failures=$($suite.failures), errors=$($suite.errors)"
           }
           if ('${{ inputs.upload_installer }}' -eq 'true') {
+            $captured = Join-Path $env:RUNNER_TEMP 'candidate/windows-live2d.png'
+            $imageData = python -c 'import base64, io, sys; from PIL import Image; image = Image.open(sys.argv[1]).convert("RGB"); image.thumbnail((340, 420)); buffer = io.BytesIO(); image.save(buffer, "JPEG", quality=73); print(base64.b64encode(buffer.getvalue()).decode("ascii"))' $captured
+            if ($LASTEXITCODE -ne 0 -or !$imageData) { throw 'Could not read the installed desktop pet screenshot.' }
+            Write-Output "::notice title=Installed desktop pet image::$imageData"
             $version = $metadata.version
             if ($metadata.channel -ne 'test' -or $version -notmatch '^\d+\.\d+\.\d+$') {
               throw 'The direct EXE must come from a verified test build.'
