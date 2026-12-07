@@ -1019,7 +1019,9 @@ function renderRoomCommand() {
   const tool = $('#room-command-tool');
   tool.hidden = !roomCommand.tool;
   tool.textContent = roomCommand.tool || '';
-  $('#room-command-history').textContent = roomCommand.label === '待确认' ? '查看并确认' : '查看会话';
+  const history = $('#room-command-history');
+  history.textContent = roomCommand.label === '待确认' ? '查看并确认' : '查看会话';
+  history.disabled = roomCommand.label === '待确认' && (state.busy || state.sending);
 }
 $('#room-command').addEventListener('click', openCommand);
 $('#command-mode').addEventListener('change', renderCommandControls);
@@ -1040,9 +1042,19 @@ $('#command-autonomy').addEventListener('click', guarded(async () => {
   if (!$('#autonomy-goal').disabled) $('#autonomy-goal').focus();
 }));
 $('#room-command-history').addEventListener('click', guarded(async () => {
-  if (!roomCommand) return;
-  if (state.session === roomCommand.session) await openView('chat');
-  else await loadSession(roomCommand.session);
+  const command = roomCommand;
+  if (!command) return;
+  if (command.label === '待确认' && command.actionId) {
+    if (state.busy || state.sending) return toast('请等待当前请求结束后再确认。');
+    const action = (await json('/api/actions')).find(item => item.id === command.actionId);
+    if (action) return showAction(action);
+    command.label = '待确认已结束';
+    command.detail = '请查看原会话里的结果，或重新发送指令。';
+    delete command.actionId;
+    renderRoomCommand();
+  }
+  if (state.session === command.session) await openView('chat');
+  else await loadSession(command.session);
 }));
 async function refreshStatus() {
   const mouseVersion = state.mouseVersion;
@@ -1269,6 +1281,7 @@ async function submitPrompt(input, mode, fromCommand = false) {
   } finally {
     state.sending = false;
     renderCommandControls();
+    renderRoomCommand();
   }
 }
 
