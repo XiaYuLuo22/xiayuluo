@@ -46,6 +46,10 @@ def window_status(user32, handle):
             'caption': (user32.GetWindowLongW(handle, -16) & 0x00C00000) == 0x00C00000}
 
 
+def count_pixels(image, color):
+    return next((count for count, rgb in image.getcolors(image.width * image.height) if rgb == color), 0)
+
+
 def verify_transparency(user32, bounds, evidence):
     from PIL import ImageGrab
     from tkinter import Tk
@@ -73,14 +77,14 @@ def verify_transparency(user32, bounds, evidence):
                 actual = [frame.getpixel(point) for point in corners]
                 raise RuntimeError(f'The desktop pet did not show the backdrop through all four corners ({expected=}, {actual=}).')
             center = frame.crop((frame.width // 3, frame.height // 4, frame.width * 2 // 3, frame.height * 3 // 4))
-            if sum(pixel != expected for pixel in center.getdata()) < 400:
+            if center.width * center.height - count_pixels(center, expected) < 400:
                 raise RuntimeError('The desktop pet was transparent but the model was missing from the native capture.')
         bubbles = ((.17, .31), (.12, .50), (.19, .71), (.82, .71), (.88, .50), (.83, .28))
         for index, (x, y) in enumerate(bubbles):
             x, y = round(frame.width * x), round(frame.height * y)
             sample = frame.crop((x - 10, y - 10, x + 10, y + 10))
             fill = (37, 38, 49) if index == 0 else (255, 255, 255)
-            if sum(pixel == fill for pixel in sample.getdata()) < 100:
+            if count_pixels(sample, fill) < 100:
                 raise RuntimeError(f'The native window did not draw bubble {index + 1} beside Mao.')
         if evidence:
             frame.save(evidence / 'windows-pet-transparency.png')
@@ -248,5 +252,9 @@ if __name__ == '__main__':
     parser.add_argument('executable', type=Path)
     parser.add_argument('version')
     parser.add_argument('--evidence', type=Path)
+    parser.add_argument('--report', type=Path)
     args = parser.parse_args()
-    print(json.dumps(verify(args.executable, args.version, args.evidence)))
+    report = json.dumps(verify(args.executable, args.version, args.evidence))
+    if args.report:
+        args.report.write_text(report, encoding='utf-8')
+    print(report)

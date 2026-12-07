@@ -86,9 +86,9 @@ jobs:
               }
               $shortcuts[$location] = 'passed'
             }
-            $nativePet = python tools/run_ci_command.py --annotation-title 'Installed Live2D verification' python -m tools.smoke_windows_pet $app $version --evidence 'dist/desktop'
+            $nativePetReport = Join-Path $env:RUNNER_TEMP 'windows-native-pet-verification.json'
+            python tools/run_ci_command.py --annotation-title 'Installed Live2D verification' python -m tools.smoke_windows_pet $app $version --evidence 'dist/desktop' --report $nativePetReport
             if ($LASTEXITCODE -ne 0) {
-              $nativePet | Write-Output
               throw 'Installed desktop pet failed its native window check.'
             }
             $setupSignature = (Get-AuthenticodeSignature $installer).Status.ToString()
@@ -109,7 +109,7 @@ jobs:
               desktop_pet_assets_sha256 = $petAssets
               shortcut_icon_sha256 = $iconHash
               shortcuts = $shortcuts
-              native_pet = ($nativePet | ConvertFrom-Json -AsHashtable)
+              native_pet = (Get-Content -Raw $nativePetReport | ConvertFrom-Json -AsHashtable)
             }
             $verification | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 'dist/desktop/windows-test-verification.json'
             Write-Output "::notice title=Windows test verification::$($verification | ConvertTo-Json -Depth 4 -Compress)"
