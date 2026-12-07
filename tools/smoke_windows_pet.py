@@ -54,7 +54,7 @@ def verify_transparency(user32, bounds, evidence):
     backdrop = Tk()
     try:
         backdrop.overrideredirect(True)
-        backdrop.geometry(f'{right - left}x{bottom - top}{left:+}{top:+}')
+        backdrop.geometry(f'{right - left + 24}x{bottom - top + 24}{left - 12:+}{top - 12:+}')
         user32.SetCursorPos(left + (right - left) // 2, top + (bottom - top) // 2)
         for color in ('#b1c4d6', '#d4c4dc'):
             backdrop.configure(background=color)
@@ -62,7 +62,7 @@ def verify_transparency(user32, bounds, evidence):
             expected = tuple(bytes.fromhex(color[1:]))
             deadline = time.monotonic() + 3
             while time.monotonic() < deadline:
-                frame = ImageGrab.grab(bbox=tuple(bounds), all_screens=True).convert('RGB')
+                frame = ImageGrab.grab(bbox=tuple(bounds), all_screens=True, include_layered_windows=True).convert('RGB')
                 corners = [(8, 8), (frame.width - 9, 8),
                            (8, frame.height - 9), (frame.width - 9, frame.height - 9)]
                 if all(frame.getpixel(point) == expected for point in corners):
@@ -71,6 +71,10 @@ def verify_transparency(user32, bounds, evidence):
                 time.sleep(.1)
             else:
                 actual = [frame.getpixel(point) for point in corners]
+                outside = ImageGrab.grab(bbox=(left - 7, top - 7, left - 6, top - 6), all_screens=True).getpixel((0, 0))
+                if evidence:
+                    frame.save(evidence / 'windows-pet-transparency-failure.png')
+                print(f'Test backdrop outside the owned window: {outside=}.')
                 raise RuntimeError(f'The desktop pet did not show the backdrop through all four corners ({expected=}, {actual=}).')
             center = frame.crop((frame.width // 3, frame.height // 4, frame.width * 2 // 3, frame.height * 3 // 4))
             if sum(pixel != expected for pixel in center.getdata()) < 400:

@@ -6,7 +6,12 @@ jobs:
   native-source-check:
     runs-on: windows-latest
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [startup-alpha, color-key]
     env:
+      XIAYULUO_NATIVE_PROBE: \${{ matrix.mode }}
       PYTHONUTF8: '1'
     steps:
       - uses: actions/checkout@v4
@@ -37,7 +42,8 @@ jobs:
           '@
           python tools/run_ci_command.py --annotation-title 'Windows source desktop pet' python -c $sourceCheck
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: Xiayuluo-Windows-source-desktop-pet
+          name: Xiayuluo-Windows-source-desktop-pet-\${{ matrix.mode }}
           path: native-source-evidence/*.png
-          if-no-files-found: error
+          if-no-files-found: warn

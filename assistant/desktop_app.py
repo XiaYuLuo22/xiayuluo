@@ -293,8 +293,14 @@ def desktop_pet_controller(window):
                     form.FormBorderStyle = getattr(FormBorderStyle, 'None')
                     for menu, _ in menus:
                         menu.Visible = False
-                    form.BackColor = Color.Black
-                    form.webview.DefaultBackgroundColor = Color.Transparent
+                    if os.environ['XIAYULUO_NATIVE_PROBE'] == 'color-key':
+                        key = Color.FromArgb(9, 7, 13)
+                        form.TransparencyKey = key
+                        form.BackColor = key
+                        form.webview.DefaultBackgroundColor = key
+                    else:
+                        form.BackColor = Color.Black
+                        form.webview.DefaultBackgroundColor = Color.FromArgb(0, 0, 0, 0)
                     window.resize(380, 480)
                     x = pet_location.X if pet_location is not None else area.Right - form.Width - 16
                     y = pet_location.Y if pet_location is not None else area.Top + 16
@@ -351,7 +357,7 @@ def run_window(settings, config_file, *, webview_module=None, debug=False, insta
         webview_module.settings["IGNORE_SSL_ERRORS"] = False
         window = webview_module.create_window("夏鱼洛", service.url, width=1440, height=960,
             min_size=(360, 400), background_color="#fcfaf8", text_select=True,
-            confirm_close=True)
+            confirm_close=True, transparent=sys.platform == 'win32')
         if window is None:
             raise RuntimeError("无法创建桌面窗口。")
         if sys.platform == "win32":
@@ -410,6 +416,8 @@ def run_window(settings, config_file, *, webview_module=None, debug=False, insta
             MenuAction("重新加载界面", lambda: window.load_url(service.url)),
             MenuAction("退出", window.destroy),
         ])]
+        if os.environ.get('XIAYULUO_NATIVE_PROBE') == 'startup-alpha':
+            os.environ['WEBVIEW2_DEFAULT_BACKGROUND_COLOR'] = '00000000'
         webview_module.start(gui="edgechromium" if sys.platform == "win32" else None,
             debug=debug, private_mode=True, http_server=False, menu=menu,
             localization={"global.quitConfirmation": "退出夏鱼洛并停止正在执行的任务？",
