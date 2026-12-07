@@ -105,6 +105,15 @@ class MouseControl:
         return self.desktop.capture()
 
     @staticmethod
+    def is_desktop_goal(text):
+        value = text.strip().casefold()
+        chinese = (r'(?:(?:请|麻烦|你|帮我|帮忙|替我|现在|立即|接下来|用鼠标|在屏幕上)[，,\s]*)*'
+                   r'(?:回到|回|返回到|返回|切回|切换到|显示)(?:电脑|系统)?桌面[。！!\s]*')
+        english = (r'(?:(?:please|now)\s+)*'
+                   r'(?:show (?:the )?desktop|(?:go (?:back )?to|return to) (?:the )?desktop)[.!\s]*')
+        return bool(re.fullmatch(chinese, value) or re.fullmatch(english, value))
+
+    @staticmethod
     def is_request(text):
         # Deliberately conservative: discussion/examples must not trigger a screenshot.
         value = text.strip().casefold()
@@ -117,15 +126,7 @@ class MouseControl:
                    r'滚动|滚轮|[向往][上下](?:滚动|滑动))')
         english = (r'^(?:(?:please|can you|could you|now)\s+)*'
                    r'(?:(?:click|double[- ]click|right[- ]click|scroll)\b|move (?:the )?(?:mouse|cursor)\b)')
-        # A clear desktop goal is also a request, not just a low-level click
-        # verb. It still goes through the same fresh-image planner: no shortcut,
-        # guessed taskbar coordinate, or implied keyboard permission is added.
-        desktop_chinese = (r'(?:(?:请|麻烦|你|帮我|帮忙|替我|现在|立即|接下来|用鼠标|在屏幕上)[，,\s]*)*'
-                           r'(?:回到|回|返回到|返回|切回|切换到|显示)(?:电脑|系统)?桌面[。！!\s]*')
-        desktop_english = (r'(?:(?:please|now)\s+)*'
-                           r'(?:show (?:the )?desktop|(?:go (?:back )?to|return to) (?:the )?desktop)[.!\s]*')
-        return bool(re.search(chinese, value) or re.search(english, value)
-                    or re.fullmatch(desktop_chinese, value) or re.fullmatch(desktop_english, value))
+        return bool(re.search(chinese, value) or re.search(english, value) or MouseControl.is_desktop_goal(value))
 
     async def run_plan(self, coro, generation=None):
         task = asyncio.create_task(coro)

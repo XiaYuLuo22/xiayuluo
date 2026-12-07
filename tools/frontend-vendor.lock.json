@@ -25,5 +25,37 @@
         {"source": "package/LICENSE-MPL", "target": "dompurify.LICENSE-MPL", "sha256": "fab3dd6bdab226f1c08630b1dd917e11fcb4ec5e1e020e2c16f83a0a13863e85"}
       ]
     }
+  ],
+  "local_assets": [
+    {
+      "path": "assistant/static/pet/pose.wasm",
+      "source": "tools/pet-runtime/Cargo.lock",
+      "sha256": "5b73fda6ed9ed685db2573ed32c69ecfb9fefe17696df0dff6482a4253ab5f18"
+    },
+    {
+      "path": "assistant/static/pet/arch-chan-texture.png",
+      "source": "https://github.com/Speykious/arch-chan/blob/ed43dcf7e88d56f79d2e42fecb084bf6923f44e0/Live2D/Arch%20Chan%20Model0.2048/texture_00.png",
+      "sha256": "83ada01290c90713c7b6eb7f038f513756acb7156282aeeb6e997f565dfbc246"
+    },
+    {
+      "path": "assistant/static/pet/arch-chan.webp",
+      "source": "Neutral frame of the bundled Arch-chan model",
+      "sha256": "07d720b1f3a52e4f3d700ce819a397af7d44ecc83e4e9932c6c93e37f811ca05"
+    },
+    {
+      "path": "assistant/static/pet/ARCH-CHAN-LICENSE.txt",
+      "source": "https://github.com/Speykious/arch-chan/blob/ed43dcf7e88d56f79d2e42fecb084bf6923f44e0/LICENSE.md",
+      "sha256": "a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499"
+    },
+    {
+      "path": "assistant/static/pet/RUNTIME-LICENSES.txt",
+      "source": "tools/pet-runtime/Cargo.lock",
+      "sha256": "6c53e5bf7c92f4e10f5fe642d66b3c2f9ea0d914e0e51736e56b4565d99dcd62"
+    },
+    {
+      "path": "tools/pet-runtime/ArchChan.moc3",
+      "source": "https://github.com/Speykious/arch-chan/blob/ed43dcf7e88d56f79d2e42fecb084bf6923f44e0/Live2D/Arch%20Chan%20Model0.moc3",
+      "sha256": "edd79490147c4920d16dc7c80dffe3fc998db0e599c9024c884fd9d4e1041f9b"
+    }
   ]
 }

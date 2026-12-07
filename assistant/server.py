@@ -53,6 +53,8 @@ class ChatRequest(Payload):
     voice_token: str | None = Field(default=None, min_length=20, max_length=128)
     workspace_id: str | None = Field(default=None, pattern="^[a-f0-9]{32}$")
     mouse_control: bool = Field(default=False, strict=True)
+    mouse_only: bool = Field(default=False, strict=True)
+    reply_to_notice: int | None = Field(default=None, ge=1, le=2**53 - 1, strict=True)
 
 
 class MemoryRequest(Payload):
@@ -219,6 +221,7 @@ def create_app(settings=None, *, memory=None, transport=None):
     app.state.autonomy_scheduler = None
     app.state.autonomy_context_signature = None
     app.state.autonomy_last_decision = None
+    app.state.autonomy_notice_id = 10**12
     app.state.visual_request_generation = 0
     app.state.input_active_until = 0.0
     app.state.proactive_audio_generation = None
@@ -275,7 +278,7 @@ def create_app(settings=None, *, memory=None, transport=None):
                     or not observation_eligible()):
                 return
             app.state.initiative_context = (app.state.initiative_context + [{
-                'session_id': app.state.visible_session_id, 'message': notice['message'],
+                'id': notice['id'], 'source': 'activity', 'session_id': app.state.visible_session_id, 'message': notice['message'],
                 'kind': notice['kind'], 'created': time.monotonic()}])[-3:]
         speech = app.state.speech
         if speech is None:
@@ -312,7 +315,7 @@ def create_app(settings=None, *, memory=None, transport=None):
             await asyncio.to_thread(app.state.speech.stop, 'proactive')
         app.state.proactive_audio_generation = None
         if not keep_reply_context:
-            app.state.initiative_context.clear()
+            app.state.initiative_context = [item for item in app.state.initiative_context if item.get('source') == 'autonomy']
 
     def native_control_ready():
         return (app.state.presentation == 'desktop' and app.state.native_window_open
@@ -350,6 +353,12 @@ def create_app(settings=None, *, memory=None, transport=None):
         if decision is None or generation != app.state.autonomy.generation or not decision_ready():
             return None
         app.state.autonomy_last_decision = decision
+        if decision['kind'] == 'ask':
+            app.state.autonomy_notice_id += 1
+            app.state.initiative_context = (app.state.initiative_context + [{
+                'id': app.state.autonomy_notice_id, 'source': 'autonomy', 'session_id': app.state.visible_session_id,
+                'kind': 'question', 'message': decision['message'], 'created': time.monotonic(),
+            }])[-3:]
         speech = app.state.speech
         if decision['kind'] in {'speak', 'ask'} and decision_ready() and speech is not None:
             current = speech.status()
@@ -371,6 +380,7 @@ def create_app(settings=None, *, memory=None, transport=None):
 
     async def interrupt_autonomy(reason):
         await app.state.autonomy.interrupt_and_wait(reason)
+        app.state.initiative_context = [item for item in app.state.initiative_context if item.get('source') != 'autonomy']
         if app.state.speech is not None and app.state.autonomy_last_decision is not None:
             await asyncio.to_thread(app.state.speech.stop, 'autonomy')
 
@@ -410,7 +420,11 @@ def create_app(settings=None, *, memory=None, transport=None):
         response.headers["Cache-Control"] = "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
-        response.headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; frame-ancestors 'none'"
+        script_sources = "'self'"
+        if request.url.path == "/static/pet/pose-worker.js":
+            # The fixed local pose solver runs in this worker's separate CSP context.
+            script_sources += " 'wasm-unsafe-eval'"
+        response.headers["Content-Security-Policy"] = f"default-src 'self'; img-src 'self' data: blob:; style-src 'self'; script-src {script_sources}; frame-ancestors 'none'"
         return response
 
     async def authorize(request: Request):
@@ -714,8 +728,11 @@ def create_app(settings=None, *, memory=None, transport=None):
         result = app.state.autonomy.status()
         planner_ready, reason = app.state.autonomy_planner.available()
         available = native_control_ready() and result['available'] and planner_ready
+        question = next(({'id': item['id'], 'message': item['message']} for item in reversed(app.state.initiative_context)
+                         if item.get('source') == 'autonomy' and time.monotonic() - item['created'] < 120), None)
         return {**result, 'available': available, 'planner': 'codex-chatgpt-read-only',
                 'last_decision': app.state.autonomy_last_decision,
+                'question': question if result['enabled'] and native_control_ready() else None,
                 'message': result['message'] if available or result['enabled'] else
                     reason if not planner_ready else '请在电脑原生 App 开启主动决策；浏览器、手机和更新启动等待期不可用。'}
 
@@ -1240,6 +1257,7 @@ def create_app(settings=None, *, memory=None, transport=None):
         plugin = registry.plugins[item["tool"]]
         arguments = registry.validate(item["tool"], item["arguments"])
         started = time.monotonic()
+        outcome = {}
         try:
             if item["tool"] in {"codex_task", "codex_chat"}:
                 engine = dialogue if item["tool"] == "codex_chat" else codex
@@ -1250,12 +1268,20 @@ def create_app(settings=None, *, memory=None, transport=None):
                         yield event
             else:
                 result = await plugin.execute(arguments)
+                if item.get('desktop_goal'):
+                    try:
+                        visible = await asyncio.to_thread(desktop.wait_for_windows_desktop)
+                    except OSError:
+                        visible = False
+                    detail = 'Windows 已确认桌面在前台。' if visible else '点击已执行，未能确认 Windows 桌面到达前台。'
+                    result['message'] += ' ' + detail
+                    outcome = {'task_result': {'state': 'verified' if visible else 'unverified', 'message': detail}}
                 yield {"type": "text", "text": result["message"]}
         except Exception:
             yield {"type": "status", "message": "执行失败：" + item['title'], "timing": {
                 "stage": "tool", "name": item['tool'], "outcome": "failed", "elapsed_ms": round((time.monotonic() - started) * 1000)}}
             raise
-        yield {"type": "status", "message": "已完成：" + item['title'], "timing": {
+        yield {"type": "status", "message": outcome.get('task_result', {}).get('message', "已完成：" + item['title']), **outcome, "timing": {
             "stage": "tool", "name": item['tool'], "outcome": "completed", "elapsed_ms": round((time.monotonic() - started) * 1000)}}
 
     async def automatic_events(action, request):
@@ -1319,6 +1345,16 @@ def create_app(settings=None, *, memory=None, transport=None):
                 raise HTTPException(409, "电脑工作区已改变，请刷新核对后重新提交；本条指令尚未保存或执行。")
         voice_authorized = body.voice_token is not None
         owner = voice_owner(request)
+        mouse_requested = body.mouse_control and mouse.is_request(body.message)
+        desktop_goal = (body.mode == 'chat' and owner == 'desktop' and not voice_authorized
+                        and mouse.is_desktop_goal(body.message))
+        if body.mouse_only and not mouse_requested:
+            raise HTTPException(422, '请开启鼠标控制，再输入明确指令，例如「回到桌面」或「点击屏幕中的关闭按钮」。')
+        if desktop_goal and not body.mouse_control and body.reply_to_notice is None:
+            raise HTTPException(409, '未执行：请开启鼠标控制，再发送「回到桌面」。')
+        if body.reply_to_notice is not None and (owner != 'desktop' or not native_control_ready()
+                or voice_authorized or body.mode != 'chat' or body.mouse_control or body.screenshot_id):
+            raise HTTPException(403, '主动提问只能在本机文字问答里回应。')
         mouse_generation = None
         if body.mouse_control:
             if owner.startswith("phone:") or voice_authorized:
@@ -1357,13 +1393,19 @@ def create_app(settings=None, *, memory=None, transport=None):
                 raise HTTPException(409, "截图已失效，请刷新截图。")
         initiative_context = []
         if owner == 'desktop' and not voice_authorized and app.state.native_window_open:
-            initiative_context = [{'kind': item['kind'], 'message': item['message']}
-                for item in app.state.initiative_context
-                if item['session_id'] == body.session_id and time.monotonic() - item['created'] < 120]
+            recent_notices = [item for item in app.state.initiative_context
+                              if time.monotonic() - item['created'] < 120]
+            if body.reply_to_notice is not None:
+                recent_notices = [item for item in recent_notices if item.get('id') == body.reply_to_notice
+                                  and item['session_id'] in (None, body.session_id)]
+                if not recent_notices:
+                    raise HTTPException(409, '这条提问已过期或属于另一段对话。可以移除提问后继续发送。')
+            else:
+                recent_notices = [item for item in recent_notices if item['session_id'] == body.session_id]
+            initiative_context = [{'kind': item['kind'], 'message': item['message']} for item in recent_notices]
             app.state.visible_session_id = body.session_id
         await reserve(body.session_id)
         automatic = automation.automatic
-        mouse_requested = body.mouse_control and mouse.is_request(body.message)
         memory.append(body.session_id, "user", body.message)
 
         async def run():
@@ -1394,13 +1436,18 @@ def create_app(settings=None, *, memory=None, transport=None):
                     mouse.check(mouse_generation)
                     if await request.is_disconnected():
                         return
-                    if plan["action"] == "noop":
-                        parts.append("未执行鼠标操作：" + plan["message"])
+                    if plan['action'] == 'noop' or (desktop_goal and plan['action'] != 'click'):
+                        reason = plan['message'] if plan['action'] == 'noop' else '回到桌面需要可确认的单击入口。'
+                        parts.append('未执行鼠标操作：' + reason)
                         yield sse({"type": "text", "text": parts[-1]})
+                        yield sse({'type': 'status', 'message': parts[-1],
+                                   'task_result': {'state': 'skipped', 'message': parts[-1]}})
                     else:
                         arguments = mouse.proposal(plan, current_snapshot)
                         mouse.check(mouse_generation)
                         action = actions.propose("desktop_mouse", arguments, body.session_id)
+                        if desktop_goal:
+                            actions.items[action['id']]['desktop_goal'] = True
                         if automatic:
                             async with aclosing(automatic_events(action, request)) as stream:
                                 async for event in stream:
@@ -1482,6 +1529,8 @@ def create_app(settings=None, *, memory=None, transport=None):
                         return
                     tools = [tool for tool in registry.model_tools()
                              if tool["function"]["name"] not in {"codex_chat", "desktop_mouse"}]
+                    if body.reply_to_notice is not None:
+                        tools = []
                     if snapshot:
                         messages[-1]["content"] = [{"type": "text", "text": body.message +
                             f"\n用户主动附上的主屏幕截图：screenshot_id={snapshot['id']}，尺寸 {snapshot['width']}x{snapshot['height']} 像素。"},

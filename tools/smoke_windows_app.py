@@ -10,6 +10,10 @@ import time
 import httpx
 
 
+PET_FILES = ('index.js', 'pose-worker.js', 'renderer.js', 'pose.wasm', 'arch-chan-texture.png', 'arch-chan.webp',
+             'ARCH-CHAN-LICENSE.txt', 'RUNTIME-LICENSES.txt')
+
+
 def reserve_port():
     with socket.socket() as listener:
         listener.bind(('127.0.0.1', 0))
@@ -94,6 +98,18 @@ def smoke(command, expected_version, *, timeout=30, data_dir=None, training_dir=
                         if artwork[:4] != b'RIFF' or artwork[8:12] != b'WEBP':
                             raise RuntimeError(f'Packaged artwork is missing or invalid: {filename}.')
                         result[key] = sha256(artwork).hexdigest()
+                    if '/static/pet/index.js' in root.text:
+                        hashes = {}
+                        for filename in PET_FILES:
+                            asset = client.get(f'{base}/static/pet/{filename}').raise_for_status()
+                            hashes[filename] = sha256(asset.content).hexdigest()
+                            if filename == 'pose.wasm' and not asset.content.startswith(b'\0asm\1\0\0\0'):
+                                raise RuntimeError('Packaged Live2D runtime is invalid.')
+                            if filename == 'pose-worker.js' and "'wasm-unsafe-eval'" not in asset.headers['Content-Security-Policy']:
+                                raise RuntimeError('Packaged Live2D worker cannot compile its local runtime.')
+                        if "'wasm-unsafe-eval'" in root.headers['Content-Security-Policy']:
+                            raise RuntimeError('The room page must keep its original script policy.')
+                        result['desktop_pet_assets_sha256'] = hashes
                     if (runtime.get("presentation") != "service" or status.get("mobile", {}).get("enabled") is not False
                             or status.get("desktop", {}).get("available") is not False
                             or status.get("model", {}).get("api_configured") is not False

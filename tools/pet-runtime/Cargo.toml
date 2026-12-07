@@ -1,0 +1,18 @@
+[package]
+name = "xiayuluo-pet-pose"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+publish = false
+
+[dependencies]
+ayagami = { git = "https://github.com/AyagamiDev/ayagami.git", rev = "b7bcb8cdedc2adc970ae88fdb6ef6bdbe038ca46" }
+
+[lib]
+crate-type = ["cdylib"]
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+panic = "abort"

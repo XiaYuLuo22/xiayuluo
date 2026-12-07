@@ -12,11 +12,12 @@
   <script src="/static/vendor/dompurify.js" defer></script>
   <script src="/static/debug.js" defer></script>
   <script src="/static/app.js" defer></script>
+  <script type="module" src="/static/pet/index.js"></script>
 </head>
 <body class="inspector-closed room-open">
   <div class="app-shell">
     <header class="topbar">
-      <a class="brand" id="brand-home" href="/" aria-label="夏鱼洛首页"><span class="brand-symbol"><img src="/static/xiayuluo-kitten.webp" width="28" height="28" alt=""></span><span>夏鱼洛</span></a>
+      <a class="brand" id="brand-home" href="/" aria-label="夏鱼洛首页"><span class="brand-symbol"><img src="/static/pet/arch-chan.webp" width="28" height="28" alt=""></span><span>夏鱼洛</span></a>
       <nav aria-label="主导航">
         <button class="nav-item active" data-view="home" aria-current="page">房间</button>
         <button class="nav-item" data-view="chat">聊天</button>
@@ -50,13 +51,15 @@
             <div class="room-stage-copy">
               <h1 id="room-title">夏鱼洛</h1>
               <p class="room-presence" id="room-voice-status" role="status" data-state="idle">正在核实语音状态</p>
+              <button id="room-command" class="room-command-button" type="button">快捷指令 <kbd>Ctrl J</kbd></button>
             </div>
             <div class="pet-figure">
-              <button id="pet-cat" type="button" aria-label="摸摸夏鱼洛">
-                <img src="/static/xiayuluo-kitten.webp" width="600" height="600" alt="Q 版奶白色小猫" fetchpriority="high">
+              <button id="pet-character" type="button" aria-label="和桌宠打招呼">
+                <img src="/static/pet/arch-chan.webp" width="560" height="560" alt="Arch-chan 桌宠" fetchpriority="high">
+                <canvas aria-hidden="true" hidden></canvas>
               </button>
               <span id="pet-reaction" role="status"></span>
-              <span class="pet-hint" aria-hidden="true">摸摸小猫</span>
+              <span class="pet-hint" id="pet-hint">点击打招呼</span>
             </div>
             <button id="desktop-pet-toggle" class="pet-toggle" type="button" hidden>
               <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M12 11h5v5h-5z"/></svg>
@@ -71,6 +74,14 @@
             <button data-open="memory" type="button"><span class="room-shortcut-icon"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 4h12v16H7a2 2 0 110-4h11M6 4a2 2 0 00-2 2v12m5-9h5"/></svg></span><span>记忆</span></button>
             <button data-open="tasks" type="button"><span class="room-shortcut-icon"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="16" rx="2"/><path d="M9 5V3h6v2m-6 8 2 2 4-4"/></svg></span><span>待确认任务</span><small id="room-task-count" hidden></small></button>
           </div>
+          <section id="room-command-result" class="room-command-result" aria-label="最近的指令" hidden>
+            <div role="status" aria-live="polite">
+              <strong id="room-command-state"></strong>
+              <span id="room-command-detail"></span>
+              <small id="room-command-tool" hidden></small>
+            </div>
+            <button id="room-command-history" class="room-text-button" type="button">查看会话</button>
+          </section>
           <section class="room-panel" aria-label="运行状态">
             <div id="room-microphone" hidden>
               <button id="room-voice-diagnose" class="room-text-button" type="button" hidden>本地检测麦克风</button>
@@ -128,6 +139,10 @@
         </div>
         <div class="composer-wrap">
           <div id="retrieval-note" class="retrieval-note" hidden></div>
+          <div id="notice-reply" class="notice-reply" hidden>
+            <span id="notice-reply-text"></span>
+            <button id="notice-reply-clear" class="text-button" type="button" aria-label="移除引用的提问">×</button>
+          </div>
           <form id="chat-form" class="composer">
             <label class="sr-only" for="prompt">输入消息</label>
             <textarea id="prompt" rows="2" maxlength="12000" placeholder="和夏鱼洛聊聊，或交给我一件事…"></textarea>
@@ -197,6 +212,7 @@
         <div id="autonomy-card" class="settings-card local-controls" hidden>
           <div class="control-heading"><h2>主动决策 · 明确目标</h2><label class="switch"><input id="autonomy-enabled" type="checkbox" role="switch" aria-label="开启本机主动决策" disabled><span aria-hidden="true"></span></label></div>
           <p id="autonomy-status" role="status" aria-live="polite">尚未核实主动决策状态。</p>
+          <p id="autonomy-result" role="status" hidden></p>
           <button type="button" id="autonomy-stop" class="secondary-button" disabled>停止主动决策</button>
           <details id="autonomy-goal-details" class="settings-details"><summary>目标、完成标准与判断详情</summary>
           <p>每次启动默认关闭。围绕你明确给出的目标，根据新事件决定提问、等待或建议下一步；不是自动接管电脑，不执行工具，不写永久记忆。目标和标准只在本次运行保留，停止不重放旧事件。Codex 判断受登录、网络和会员额度影响。</p>
@@ -239,7 +255,7 @@
           </div>
           <details id="voice-help" class="settings-details"><summary>自动开麦、识别与隐私说明</summary><p>原生 Windows App 打开后自动尝试一次语音对话，不用先进入设置，也不用先叫名字。系统麦克风授权仍需本人允许；缺少依赖、离线模型或麦克风/聊天权限时不会假装已开启。停止后本次不自动重启，可手动开启，下次打开再尝试；.env 的 VOICE_AUTOSTART=false 可关闭自动开启。顶栏麦克风指示器可直接停止。浏览器、云端和 --serve 不自动监听。</p><p>开启后本地识别到的话会连同上下文和相关记忆发给 Codex；旁人或电视声音也可能被识别，请留意环境并随时停止。环境录音不保存/上传，但识别文字会进入语音会话。仅只读问答，停止即撤销，不使用付费 API。最小化可继续，退出、睡眠或麦克风被占用可能中断，不保证始终可用。“停止监听”或“结束对话”都会关闭麦克风；之后需要手动重新开启，不会叫名字重开。回答时暂停识别以防回声。监听期间主动提示仅显示文字。详见 VOICE.md。</p></details></div>
         <div class="settings-card"><h2>版本与更新</h2><p id="update-status" role="status" aria-live="polite">更新源：GitHub Releases。仅检查签名版本，点击更新才下载安装。</p><button id="install-update" class="primary-button" hidden>从 GitHub 下载并重启更新</button> <button id="download-update" class="primary-button">↓ GitHub 一键更新</button> <button id="check-update" class="secondary-button">检查 GitHub 更新</button><details id="update-details" class="settings-details"><summary>更新说明、版本记录与本地包</summary><pre id="update-notes" hidden></pre><button id="import-update" class="secondary-button" disabled>选择更新包并重启</button><p id="download-update-note">点击后自动从 XiaYuLuo22/xiayuluo 的 GitHub Releases 检查、下载并校验签名更新包，随后重启安装，不跳转网页，也不需要额外云服务器。默认自动模式无需再次应用确认；手动模式保留确认。安装位置、配置、聊天、四级记忆及独立训练目录保留，不自动降级。源码版不覆盖 checkout；仅推送源码或生成 Actions 测试包不会成为正式更新。GitHub 发布源未就绪、无权限或校验失败时保留当前版并提示原因，也可导入本地 .xyupdate 签名包。</p></details></div>
-        <details class="settings-card"><summary>桌宠素材</summary><p>奶白色小猫来自 N1coleta 的 Blender 模型，采用 CC0 1.0 授权。点击动作和反馈在本地播放。</p><p><a class="text-button" href="https://github.com/N1coleta/Silly-cat/tree/0f5f43a444d88ca344fa53b7166562345b909dfa" target="_blank" rel="noopener noreferrer">Silly-cat 模型源文件 ↗</a> · <a class="text-button" href="/static/xiayuluo-kitten.LICENSE.txt" target="_blank" rel="noopener">CC0 授权全文 ↗</a></p></details>
+        <details class="settings-card"><summary>桌宠素材</summary><p>Arch-chan 是 CC0 1.0 人物模型，由开源 Ayagami 在本机驱动。系统开启减少动态效果时显示静止姿态。</p><p><a href="/static/pet/ARCH-CHAN-LICENSE.txt">角色许可</a> · <a href="/static/pet/RUNTIME-LICENSES.txt">运行库许可</a></p></details>
         <details class="settings-card developer-only"><summary>当前运行元数据</summary><pre id="runtime-json"></pre></details>
         <details id="connection-config-details" class="settings-card"><summary>高级连接配置 · 本机 .env</summary><p>Codex 登录问答无需模型 API 密钥；使用 API 时才需在本机 .env 配置连接并重启。桌面原生菜单「夏鱼洛 → 打开配置目录」可找到此文件。模型密钥只写入本机，界面不会读取或展示它。</p><pre>CHAT_PROVIDER=auto
 OPENAI_API_KEY=
@@ -274,6 +290,24 @@ DESKTOP_ENABLED=true</pre><p>Codex 使用本机安装的 CLI：先运行 <code>n
   <dialog id="memory-dialog"><form id="memory-form"><div class="dialog-heading"><h2>添加记忆</h2><button type="button" data-close="memory-dialog" aria-label="关闭">×</button></div><p>仅记录你希望助手记住的内容，避免填写密钥等敏感信息。</p><label>保留层级<select id="memory-tier"><option value="first">一级 · 7 天</option><option value="second" selected>二级 · 30 天</option><option value="permanent">永久 · 直到手动删除</option></select></label><label>内容类型<select id="memory-kind"><option value="fact">事实 / 偏好</option><option value="procedure">做事方法</option><option value="episode">经历 / 片段</option></select></label><label>记忆内容<textarea id="memory-content" rows="4" maxlength="2000" required placeholder="例如：我喜欢直接、简洁的回答。"></textarea></label><button type="submit" class="primary-button">确认保存</button></form></dialog>
   <dialog id="action-dialog"><div class="dialog-heading"><h2 id="action-title">确认操作</h2><button type="button" id="close-action" aria-label="拒绝操作">×</button></div><p id="action-description"></p><pre id="action-details"></pre><p class="section-note">请求在 2 分钟后过期。已开始的单次鼠标操作无法撤回。</p><div class="dialog-footer"><button id="decline-action" class="secondary-button">取消</button><button id="approve-action" class="primary-button">确认执行</button></div></dialog>
   <dialog id="plugin-dialog"><form id="plugin-form"><div class="dialog-heading"><h2 id="plugin-title"></h2><button type="button" data-close="plugin-dialog" aria-label="关闭">×</button></div><p>填写插件参数，提交后仍需确认执行。</p><label>JSON 参数<textarea id="plugin-arguments" rows="7" required spellcheck="false"></textarea></label><button class="primary-button" type="submit">提出操作请求</button></form></dialog>
+  <dialog id="command-dialog" class="command-dialog" aria-labelledby="command-title">
+    <div class="dialog-heading"><h2 id="command-title">快捷指令</h2><button type="button" data-close="command-dialog" aria-label="关闭快捷指令">×</button></div>
+    <form id="command-form">
+      <label for="command-mode">执行方式</label>
+      <select id="command-mode"><option value="chat">文字问答</option><option value="mouse">鼠标操作</option><option value="codex">Codex 编程</option></select>
+      <label for="command-prompt">指令</label>
+      <textarea id="command-prompt" rows="3" maxlength="12000" autofocus required></textarea>
+      <div class="command-examples">
+        <button id="command-desktop" type="button" class="secondary-button">回到桌面</button>
+        <button id="command-autonomy" type="button" class="secondary-button" hidden>设置主动目标</button>
+      </div>
+      <div class="command-permission">
+        <p id="command-permission-note" role="status"></p>
+        <button id="command-mouse-control" type="button" class="secondary-button" aria-pressed="false" hidden>开启鼠标控制</button>
+      </div>
+      <div class="dialog-footer"><button id="command-send" class="primary-button" type="submit">发送指令</button></div>
+    </form>
+  </dialog>
   <div id="toast" class="toast" role="status" hidden></div>
 </body>
 </html>

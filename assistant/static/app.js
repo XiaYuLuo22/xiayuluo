@@ -2,10 +2,10 @@
 
 const $ = (selector) => document.querySelector(selector);
 const debug = window.DebugConsole;
-const state = { token: '', status: null, view: 'home', session: null, mode: 'chat', busy: false, controller: null,
+const state = { token: '', status: null, view: 'home', session: null, mode: 'chat', busy: false, sending: false, controller: null,
   tier: 'first', action: null, plugin: null, mouseControl: { enabled: false, available: false },
   mouseKnown: false, mouseChanging: false, mouseVersion: 0,
-  sessions: [], creatingSession: false, developer: false, historyStamp: '', syncing: false, syncFailed: false, provider: 'auto' };
+  sessions: [], creatingSession: false, developer: false, historyStamp: '', syncing: false, syncFailed: false, provider: 'auto', replyNotice: null };
 const levels = [
   { id: 'temporary', title: '临时性记忆', label: 'TEMPORARY', detail: '当前对话 · 闲置 2 小时', note: '重启后清空' },
   { id: 'first', title: '一级记忆', label: 'LEVEL 01', detail: '近期片段 · 7 天', note: '检索 3 次晋升二级' },
@@ -83,6 +83,7 @@ function renderSpeech() {
   $('#stop-speaking').hidden = !(speechState.speaking || speechState.phase === 'queued');
   $('#room-stop-speaking').hidden = $('#stop-speaking').hidden;
   const playing = speechState.speaking || speechState.phase === 'queued';
+  $('#room-stage').dataset.speaking = String(speechKnown && speechState.speaking === true);
   $('#room-speech-status').textContent = !speechKnown ? '状态未核实' : playing ? '正在朗读'
     : !speechState.available ? '暂不可用' : enabled ? '已开启' : '已关闭';
   $('#speech-status').textContent = !speechKnown ? '无法核实系统朗读状态；文字聊天仍可使用。'
@@ -226,6 +227,7 @@ $('#speech-profile-preview').addEventListener('click', guarded(async () => {
 $('#speech-profile-stop').addEventListener('click', () => void stopSpeech());
 
 let autonomyState = null, visualLoopState = null, localControlsLoading = false, localControlsChanging = false, localControlVersion = 0;
+let lastGoalQuestion = 0;
 function renderAutonomy(info) {
   autonomyState = info;
   const native = nativeControlOwner(), ready = native && info?.available === true;
@@ -237,6 +239,17 @@ function renderAutonomy(info) {
   $('#autonomy-stop').disabled = !localTrainingOwner() || (!native && !info?.enabled && !localControlsChanging);
   $('#autonomy-decision').hidden = !info?.last_decision;
   $('#autonomy-decision').textContent = info?.last_decision ? JSON.stringify(info.last_decision, null, 2).slice(0, 8000) : '';
+  const result = info?.last_decision;
+  $('#autonomy-result').hidden = !result?.message;
+  $('#autonomy-result').textContent = result?.message ? `${result.kind === 'ask' ? '提问' : '最近判断'} · ${result.message}` : '';
+  const question = native && info?.enabled ? info.question : null;
+  if (question && Number.isSafeInteger(question.id) && question.id > lastGoalQuestion) {
+    lastGoalQuestion = question.id;
+    clearProactiveNotices('autonomy');
+    transientNotice('question', question.message, question.id, 'autonomy');
+  } else if (!question && info?.verified !== false) {
+    clearProactiveNotices('autonomy');
+  }
   renderLocalControlStop();
 }
 const measured = (value, suffix = '') => Number.isFinite(value) && value >= 0 ? `${value.toFixed(1)}${suffix}` : '—';
@@ -307,7 +320,7 @@ $('#local-controls-stop').addEventListener('click', guarded(() => stopLocalContr
 $('#room-stop-local').addEventListener('click', guarded(() => stopLocalControls()));
 $('#local-controls-refresh').addEventListener('click', guarded(refreshLocalControls));
 setInterval(() => {
-  if (!document.hidden && !$('#view-settings').hidden && (autonomyState?.enabled || visualLoopState?.running)) void refreshLocalControls();
+  if (!document.hidden && (autonomyState?.enabled || (state.view === 'settings' && visualLoopState?.running))) void refreshLocalControls();
 }, 1000);
 
 let updateBusy = false;
@@ -544,22 +557,43 @@ $('#voice-session').addEventListener('click', guarded(async () => {
 let proactiveState = { available: false, enabled: false, generation: 0, cursor: 0 };
 let proactiveKnown = false, proactiveChanging = false, proactiveVersion = 0;
 let proactivePolling = false, proactiveCursor = 0, proactivePollError = '';
-function clearProactiveNotices() {
-  $('#assistant-notices').querySelectorAll('.proactive-notice').forEach(node => node.remove());
+function clearProactiveNotices(source = 'activity') {
+  $('#assistant-notices').querySelectorAll('.proactive-notice').forEach(node => {
+    if (node.dataset.source === source) node.remove();
+  });
   $('#assistant-notices').hidden = !$('#assistant-notices').childElementCount;
 }
-function transientNotice(kind, text, id) {
+function setNoticeReply(notice) {
+  state.replyNotice = notice;
+  $('#notice-reply').hidden = !notice;
+  $('#notice-reply-text').textContent = notice ? `回应提问 · ${notice.text}` : '';
+}
+$('#notice-reply-clear').addEventListener('click', () => setNoticeReply(null));
+function transientNotice(kind, text, id, source = 'activity') {
   if (typeof text !== 'string' || !text.trim() || text.length > 1200) return;
   const container = $('#assistant-notices');
   const notice = el('article', `assistant-notice ${kind === 'greeting' ? 'startup-greeting' : 'proactive-notice'}`);
   notice.dataset.noticeId = String(id);
-  const title = kind === 'greeting' ? '夏鱼洛 · 问候' : kind === 'question' ? '夏鱼洛 · 随口问问' : kind === 'comment' ? '夏鱼洛 · 随口聊聊' : '夏鱼洛 · 主动建议';
+  notice.dataset.source = source;
+  const title = source === 'autonomy' ? '夏鱼洛 · 主动目标' : kind === 'greeting' ? '夏鱼洛 · 问候' : kind === 'question' ? '夏鱼洛 · 随口问问' : kind === 'comment' ? '夏鱼洛 · 随口聊聊' : '夏鱼洛 · 主动建议';
   const heading = el('div', 'assistant-notice-heading');
   const dismiss = el('button', 'text-button', '×');
   dismiss.type = 'button'; dismiss.setAttribute('aria-label', `关闭${title}`);
   dismiss.addEventListener('click', () => { notice.remove(); container.hidden = !container.childElementCount; });
   heading.append(el('span', '', title), dismiss);
   notice.append(heading, el('p', '', text), el('small', '', '仅本次窗口显示，不写入会话或记忆'));
+  if (kind === 'question' && Number.isSafeInteger(id) && id > 0 && nativeControlOwner()) {
+    const reply = el('button', 'text-button notice-reply-action', '回应提问');
+    reply.type = 'button';
+    reply.addEventListener('click', guarded(async () => {
+      if (state.busy || state.sending) return toast('请等当前请求结束后回应。');
+      await openView('chat');
+      setMode('chat');
+      setNoticeReply({ id, text });
+      $('#prompt').focus();
+    }));
+    notice.append(document.createElement('br'), reply);
+  }
   container.append(notice);
   while (container.childElementCount > 5) (container.querySelector('.proactive-notice') || container.firstElementChild).remove();
   container.hidden = false;
@@ -763,6 +797,7 @@ $('#import-update').addEventListener('click', async () => {
 
 function setMode(mode) {
   state.mode = mode;
+  if (mode !== 'chat') setNoticeReply(null);
   $('#mode-toggle').replaceChildren(document.createTextNode(mode === 'codex' ? '⌘ Codex 编程 ' : '◌ 日常对话 '), el('span', '', '⌄'));
   $('#prompt').placeholder = mode === 'codex' ? (automaticMode() ? '描述编程任务，发送后交给本机 Codex…' : '描述编程任务，确认后交给本机 Codex…') : '和夏鱼洛聊聊，或交给我一件事…';
   renderMouseControl();
@@ -794,22 +829,6 @@ async function setDesktopPet(enabled) {
   }
 }
 $('#desktop-pet-toggle').addEventListener('click', guarded(() => setDesktopPet(!desktopPet.enabled)));
-
-let reactionTimer, nextReaction = 0;
-$('#pet-cat').addEventListener('click', () => {
-  const cat = $('#pet-cat');
-  const reactions = ['喵！', '呼噜……', '再摸一下？'];
-  clearTimeout(reactionTimer);
-  $('#pet-reaction').textContent = reactions[nextReaction];
-  nextReaction = (nextReaction + 1) % reactions.length;
-  cat.classList.remove('petted');
-  void cat.offsetWidth;
-  cat.classList.add('petted');
-  reactionTimer = setTimeout(() => {
-    cat.classList.remove('petted');
-    $('#pet-reaction').textContent = '';
-  }, 2100);
-});
 
 async function openView(view) {
   const titles = { home: '房间', chat: '聊天', memory: '记忆', plugins: '工具箱', settings: '设置', debug: '事件日志', tasks: '待确认任务', devices: '设备与同步' };
@@ -848,6 +867,7 @@ function setBusy(busy) {
   $('#prompt').disabled = busy;
   $('#new-chat').disabled = busy || state.creatingSession;
   $('#mode-toggle').disabled = busy;
+  renderCommandControls();
   renderMouseControl();
   document.querySelectorAll('.copy-message').forEach((node) => { node.disabled = busy; });
 }
@@ -933,6 +953,7 @@ function renderMouseControl() {
     : '鼠标控制已关闭。开启后，仅明确的鼠标指令才会截图并发送给所选引擎，不是持续录屏。';
   $('#mouse-control-note').textContent = state.mouseChanging ? '正在向本机服务更新鼠标控制状态…' : note;
   button.title = note;
+  renderCommandControls();
 }
 function acceptMouseControl(control) {
   state.mouseKnown = !!control && typeof control.enabled === 'boolean';
@@ -941,10 +962,10 @@ function acceptMouseControl(control) {
   if (state.status) state.status.mouse_control = state.mouseControl;
   renderMouseControl();
 }
-async function toggleMouseControl() {
+async function toggleMouseControl(fromCommand = false) {
   if (state.mouseChanging) return;
   const enabled = state.mouseKnown && !state.mouseControl.enabled;
-  if (enabled && (state.busy || state.mode !== 'chat' || !state.mouseControl.available)) return;
+  if (enabled && (state.busy || state.sending || (!fromCommand && state.mode !== 'chat') || !state.mouseControl.available)) return;
   state.mouseChanging = true; state.mouseVersion += 1; renderMouseControl();
   let failure;
   try {
@@ -960,6 +981,69 @@ async function toggleMouseControl() {
   }
   if (!enabled && state.mouseKnown && !state.mouseControl.enabled) state.controller?.abort();
 }
+
+let roomCommand = null;
+const commandToolNames = { desktop_mouse: '鼠标操作', desktop_click: '屏幕点击', codex_task: 'Codex 编程', codex_chat: 'Codex 问答', remember: '保存记忆' };
+function renderCommandControls() {
+  const mode = $('#command-mode').value;
+  const busy = state.busy || state.sending || state.creatingSession;
+  const mouse = mode === 'mouse';
+  const granted = state.mouseKnown && state.mouseControl.enabled;
+  const toggle = $('#command-mouse-control');
+  toggle.hidden = !mouse;
+  toggle.disabled = state.mouseChanging || (!granted && (busy || !state.mouseKnown || !state.mouseControl.available));
+  toggle.textContent = granted ? '关闭鼠标控制' : '开启鼠标控制';
+  toggle.setAttribute('aria-pressed', String(granted));
+  $('#command-autonomy').hidden = !nativeControlOwner();
+  $('#command-send').disabled = busy || state.mouseChanging || (mouse && !granted);
+  $('#command-permission-note').textContent = mouse ? (granted
+    ? '鼠标控制已开启。发送明确指令后读取当前主屏幕，最多执行一次操作。'
+    : state.mouseControl.reason || '发送前请开启鼠标控制。')
+    : mode === 'codex' ? (automaticMode() ? '发送后交给当前工作区的 Codex 执行。' : '发送后先核对工作区和执行权限。')
+    : '使用设置中的日常对话来源。';
+  $('#command-prompt').placeholder = mouse ? '例如：回到桌面' : mode === 'codex' ? '描述当前工作区的编程任务' : '输入你想问的事';
+}
+function openCommand() {
+  const dialog = $('#command-dialog');
+  if (!state.token || dialog.open || document.querySelector('dialog[open]')) return;
+  renderCommandControls();
+  dialog.showModal();
+  $('#command-prompt').focus();
+}
+function renderRoomCommand() {
+  const result = $('#room-command-result');
+  result.hidden = !roomCommand;
+  if (!roomCommand) return;
+  $('#room-command-state').textContent = roomCommand.label;
+  $('#room-command-detail').textContent = roomCommand.detail;
+  const tool = $('#room-command-tool');
+  tool.hidden = !roomCommand.tool;
+  tool.textContent = roomCommand.tool || '';
+  $('#room-command-history').textContent = roomCommand.label === '待确认' ? '查看并确认' : '查看会话';
+}
+$('#room-command').addEventListener('click', openCommand);
+$('#command-mode').addEventListener('change', renderCommandControls);
+$('#command-desktop').addEventListener('click', () => {
+  $('#command-mode').value = 'mouse';
+  const input = $('#command-prompt');
+  if (!input.value.trim() || input.value.trim() === '回到桌面') input.value = '回到桌面';
+  else toast('已切换到鼠标操作，保留了你输入的指令。');
+  renderCommandControls();
+  input.focus();
+});
+$('#command-mouse-control').addEventListener('click', guarded(() => toggleMouseControl(true)));
+$('#command-autonomy').addEventListener('click', guarded(async () => {
+  $('#command-dialog').close();
+  await openView('settings');
+  $('#autonomy-goal-details').open = true;
+  $('#autonomy-card').scrollIntoView({ block: 'start' });
+  if (!$('#autonomy-goal').disabled) $('#autonomy-goal').focus();
+}));
+$('#room-command-history').addEventListener('click', guarded(async () => {
+  if (!roomCommand) return;
+  if (state.session === roomCommand.session) await openView('chat');
+  else await loadSession(roomCommand.session);
+}));
 async function refreshStatus() {
   const mouseVersion = state.mouseVersion;
   const petVersion = desktopPetVersion;
@@ -1033,10 +1117,10 @@ function resetChat() {
   $('#retrieval-note').hidden = true;
 }
 async function loadSession(id, { navigate = true } = {}) {
-  if (state.busy) return toast('请先等待任务完成或停止。');
+  if (state.busy || state.sending) return toast('请先等待任务完成或停止。');
   if (navigate && state.session !== id) await stopSpeech(true);
   const data = await json(`/api/sessions/${id}`);
-  if (state.session !== id) debug.reset();
+  if (state.session !== id) { debug.reset(); setNoticeReply(null); }
   state.session = id; resetChat();
   data.messages.forEach((item) => message(item.role, item.content));
   state.historyStamp = historyStamp(data.messages);
@@ -1048,7 +1132,7 @@ async function ensureSession() {
   return state.session;
 }
 async function newChat() {
-  if (state.busy || state.creatingSession) return;
+  if (state.busy || state.sending || state.creatingSession) return;
   state.creatingSession = true;
   $('#send').disabled = true;
   $('#new-chat').disabled = true;
@@ -1056,7 +1140,7 @@ async function newChat() {
     if (desktopPet.enabled || desktopPetTransition) await setDesktopPet(false);
     await stopSpeech(true);
     state.session = (await post('/api/sessions')).id;
-    debug.reset();
+    debug.reset(); setNoticeReply(null);
     resetChat(); setMode('chat'); await openView('chat'); await refreshSessions(); await refreshStatus(); $('#prompt').focus();
   } finally {
     state.creatingSession = false;
@@ -1065,16 +1149,22 @@ async function newChat() {
   }
 }
 
-async function consumeStream(path, body, target, started = performance.now()) {
+async function consumeStream(path, body, target, started = performance.now(), command = null) {
+  if (!command && roomCommand?.actionId && path === `/api/actions/${roomCommand.actionId}/approve`) {
+    command = roomCommand;
+    command.label = '正在执行';
+    renderRoomCommand();
+  }
   state.controller = new AbortController(); setBusy(true);
   debug.begin(path, started);
   target.body.replaceChildren(el('span', 'thinking', '夏鱼洛正在处理'));
-  let text = '', finished = false, pendingAction = false, reader;
+  let text = '', finished = false, pendingAction = false, accepted = false, reader, taskResult;
   let speechGeneration = null;
   let outcome = 'failed';
   try {
     speechGeneration = await stopSpeech(true);
     const response = await api(path, { method: 'POST', body: JSON.stringify(body), signal: state.controller.signal });
+    accepted = true;
     reader = response.body.getReader(); const decoder = new TextDecoder(); let buffer = '';
     while (true) {
       const { value, done } = await reader.read();
@@ -1087,14 +1177,30 @@ async function consumeStream(path, body, target, started = performance.now()) {
         const event = JSON.parse(data);
         if (event.type === 'text') { text += event.text; renderAssistant(target.body, text); scrollChat(); }
         debug.stream(event, event.type === 'text' && Boolean(target.body.textContent.trim()));
-        if (event.type === 'status') target.label.textContent = `夏鱼洛 · ${event.message}`;
+        if (event.type === 'status') {
+          target.label.textContent = `夏鱼洛 · ${event.message}`;
+          if (command) {
+            command.detail = event.message;
+            const timing = event.timing;
+            if (timing?.stage === 'tool') {
+              const label = commandToolNames[timing.name] || '工具';
+              command.tool = Number.isFinite(timing.elapsed_ms) ? `${label} · ${Math.round(timing.elapsed_ms)} 毫秒` : label;
+            }
+            if (event.task_result) taskResult = event.task_result;
+            renderRoomCommand();
+          }
+        }
         if (event.type === 'error') throw new Error(event.message);
         if (event.type === 'memory') {
           const count = event.items.length; $('#retrieval-note').hidden = !count;
           $('#retrieval-note').textContent = count ? `▦ 本轮参考了 ${count} 条相关记忆 · 可在四级记忆中管理` : '';
           $('#retrieval-note').title = event.items.map((item) => `${tierName(item.tier)}：${item.content}`).join('\n');
         }
-        if (event.type === 'action') { pendingAction = true; addActionCard(target.holder, event.action); }
+        if (event.type === 'action') {
+          pendingAction = true;
+          if (command) command.actionId = event.action.id;
+          addActionCard(target.holder, event.action);
+        }
         if (event.type === 'done') finished = true;
       }
       if (done) break;
@@ -1102,31 +1208,68 @@ async function consumeStream(path, body, target, started = performance.now()) {
     if (!finished) throw new Error('连接提前结束，本轮回复未完成。');
     if (!text) target.body.textContent = '任务已完成。';
     outcome = 'completed';
+    if (command) {
+      command.label = pendingAction ? '待确认' : taskResult?.state === 'skipped' ? '未执行'
+        : taskResult?.state === 'unverified' ? '结果待核实' : '已完成';
+      command.detail = pendingAction ? '请在会话里核对并确认。' : taskResult?.message || (target.body.textContent || '').trim().slice(0, 160);
+      if (!pendingAction) delete command.actionId;
+      renderRoomCommand();
+    }
     if (!pendingAction && !state.controller.signal.aborted) await speakCompletedReply(text, speechGeneration);
   } catch (error) {
     target.row.classList.add('error');
     const note = error.name === 'AbortError' ? '已停止。已执行的操作不会撤回。' : error.message;
     renderAssistant(target.body, text ? `${text}\n\n[未完成] ${note}` : note);
     outcome = error.name === 'AbortError' ? 'stopped' : 'failed';
+    if (command) {
+      command.label = outcome === 'stopped' ? '已停止' : '未完成';
+      command.detail = note;
+      if (accepted) delete command.actionId;
+      renderRoomCommand();
+    }
     debug.record('error', outcome === 'stopped' ? 'stream stopped by user' : 'stream failed', { message: note });
   } finally {
     debug.end(outcome);
     if (reader) await reader.cancel().catch(() => {});
     setBusy(false); state.controller = null;
-    await refreshSessions().catch(() => {}); await refreshStatus().catch(() => {}); scrollChat(); $('#prompt').focus();
+    await refreshSessions().catch(() => {}); await refreshStatus().catch(() => {}); scrollChat();
+    if (state.view === 'chat' && !document.querySelector('dialog[open]')) $('#prompt').focus();
   }
+  return accepted;
 }
-async function sendMessage(event) {
+async function submitPrompt(input, mode, fromCommand = false) {
   const started = performance.now();
-  event.preventDefault(); if (state.busy || state.creatingSession || state.mouseChanging) return;
-  const prompt = $('#prompt').value.trim(); if (!prompt) return;
+  if (state.busy || state.sending || state.creatingSession || state.mouseChanging) return;
+  const draft = input.value;
+  const prompt = draft.trim(); if (!prompt) return;
+  const reply = !fromCommand && mode === 'chat' ? state.replyNotice : null;
+  const granted = state.mouseKnown && state.mouseControl.enabled;
+  if (mode === 'mouse' && !granted) return toast('请先开启鼠标控制。');
+  const request = { message: prompt, mode: mode === 'codex' ? 'codex' : 'chat',
+    provider: state.provider === 'auto' ? undefined : state.provider,
+    mouse_control: !reply && granted && (mode === 'mouse' || (!fromCommand && mode === 'chat')),
+    ...(mode === 'mouse' ? { mouse_only: true } : {}), ...(reply ? { reply_to_notice: reply.id } : {}) };
+  state.sending = true;
+  renderCommandControls();
   stopTypingHint();
-  const session = await ensureSession();
-  $('#prompt').value = '';
-  message('user', prompt);
-  const target = message('assistant');
-  await consumeStream('/api/chat', { session_id: session, message: prompt, mode: state.mode, provider: state.provider === 'auto' ? undefined : state.provider,
-    mouse_control: state.mode === 'chat' && state.mouseKnown && state.mouseControl.enabled }, target, started);
+  try {
+    const session = await ensureSession();
+    if (input.value === draft) input.value = '';
+    if (fromCommand) {
+      $('#command-dialog').close();
+      roomCommand = { session, label: '正在处理', detail: prompt.slice(0, 128) };
+      renderRoomCommand();
+    }
+    message('user', prompt);
+    const target = message('assistant');
+    const accepted = await consumeStream('/api/chat', { ...request, session_id: session }, target, started,
+      fromCommand ? roomCommand : null);
+    if (!accepted && !input.value) input.value = draft;
+    if (accepted && reply && state.replyNotice === reply) setNoticeReply(null);
+  } finally {
+    state.sending = false;
+    renderCommandControls();
+  }
 }
 
 function actionSummary(action) {
@@ -1166,6 +1309,12 @@ async function declineAction() {
   if (action?.button) { action.button.disabled = true; action.button.textContent = '已取消'; }
   if (action) {
     await json(`/api/actions/${action.id}`, { method: 'DELETE' });
+    if (roomCommand?.actionId === action.id) {
+      roomCommand.label = '已取消';
+      roomCommand.detail = '这条指令已取消。';
+      delete roomCommand.actionId;
+      renderRoomCommand();
+    }
     debug.record('tool', `${action.tool} · cancelled`, { action_id: action.id }); debug.cancelled();
   }
 }
@@ -1399,20 +1548,35 @@ function stopTypingHint() {
   clearTimeout(typingHintIdle); clearTimeout(typingHintRenew);
   void sendTypingHint(false);
 }
-$('#prompt').addEventListener('input', () => {
+function onPromptInput(event) {
   clearTimeout(typingHintIdle);
-  if (!nativeControlOwner() || !$('#prompt').value) return stopTypingHint();
+  if (!nativeControlOwner() || !event.currentTarget.value) return stopTypingHint();
   void sendTypingHint(true);
   typingHintIdle = setTimeout(stopTypingHint, 1500);
-});
-$('#prompt').addEventListener('blur', stopTypingHint);
+}
+function submitOnEnter(event) {
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
+    event.preventDefault();
+    event.currentTarget.form.requestSubmit();
+  }
+}
+for (const input of [$('#prompt'), $('#command-prompt')]) {
+  input.addEventListener('input', onPromptInput);
+  input.addEventListener('blur', stopTypingHint);
+  input.addEventListener('keydown', submitOnEnter);
+}
+$('#command-dialog').addEventListener('close', stopTypingHint);
 document.addEventListener('visibilitychange', () => { if (document.hidden) stopTypingHint(); });
 window.addEventListener('pagehide', stopTypingHint);
 
-$('#chat-form').addEventListener('submit', guarded(sendMessage));
-$('#prompt').addEventListener('keydown', (event) => {
-  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); $('#chat-form').requestSubmit(); }
-});
+$('#chat-form').addEventListener('submit', guarded(async (event) => {
+  event.preventDefault();
+  await submitPrompt($('#prompt'), state.mode);
+}));
+$('#command-form').addEventListener('submit', guarded(async (event) => {
+  event.preventDefault();
+  await submitPrompt($('#command-prompt'), $('#command-mode').value, true);
+}));
 $('#mode-toggle').addEventListener('click', () => setMode(state.mode === 'chat' ? 'codex' : 'chat'));
 function stopReply() { state.controller?.abort(); void stopSpeech(true); }
 $('#stop').addEventListener('click', stopReply);
@@ -1428,7 +1592,12 @@ document.querySelectorAll('[data-open]').forEach((node) => node.addEventListener
 document.querySelectorAll('[data-suggestion]').forEach((node) => node.addEventListener('click', () => {
   setMode(node.dataset.mode || 'chat'); $('#prompt').value = node.dataset.suggestion; $('#prompt').focus();
 }));
-document.addEventListener('keydown', (event) => { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); guarded(newChat)(); } });
+document.addEventListener('keydown', (event) => {
+  if (!(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey || event.isComposing) return;
+  const key = event.key.toLowerCase();
+  if (key === 'k' && !document.querySelector('dialog[open]')) { event.preventDefault(); void guarded(newChat)(); }
+  if (key === 'j') { event.preventDefault(); openCommand(); }
+});
 $('#refresh-status').addEventListener('click', guarded(refreshStatus));
 $('#refresh-status').addEventListener('click', () => void refreshProactive());
 $('#refresh-status').addEventListener('click', () => void refreshTrainingProtection());
@@ -1448,7 +1617,7 @@ $('#clear-memory').addEventListener('click', guarded(async () => {
   await json('/api/memories', { method: 'DELETE' }); state.session = null; resetChat();
   await refreshSessions(); await renderMemories(); toast('所有记忆及历史对话已清空。');
 }));
-$('#mouse-control').addEventListener('click', guarded(toggleMouseControl));
+$('#mouse-control').addEventListener('click', guarded(() => toggleMouseControl()));
 $('#decline-action').addEventListener('click', guarded(declineAction));
 $('#close-action').addEventListener('click', guarded(declineAction));
 $('#action-dialog').addEventListener('cancel', (event) => { event.preventDefault(); guarded(declineAction)(); });

@@ -15,13 +15,16 @@ Python 依赖通过 `pyproject.toml` 和 `requirements.lock` 管理，包括 Fas
 
 ## 桌宠模型
 
-Windows 桌宠使用 N1coleta 的 Silly-cat，采用 CC0 1.0 Universal 授权。固定模型提交为 `0f5f43a444d88ca344fa53b7166562345b909dfa`，原始 `sillycat(1).blend` 的 SHA-256 为 `e742efc374418d348ad502e40014be8da02b71f343416af314abd4aa62c6b4d9`。[Blender 源文件与授权](https://github.com/N1coleta/Silly-cat/tree/0f5f43a444d88ca344fa53b7166562345b909dfa)
+Windows 桌宠使用 Arch-chan 的 Live2D 模型和纹理。作者以 CC0 1.0 发布模型。源版本为 `ed43dcf7e88d56f79d2e42fecb084bf6923f44e0`，许可原文随安装包放在 `assistant/static/pet/ARCH-CHAN-LICENSE.txt`。[作者发布仓库](https://github.com/Speykious/arch-chan/tree/ed43dcf7e88d56f79d2e42fecb084bf6923f44e0)
 
-夏鱼洛调整了奶白色材质、眼睛、腮红和灯光，并使用 Blender 4.3.2 渲染透明素材。Windows 包内含 `assistant/static/xiayuluo-kitten.webp` 与原始 CC0 授权全文。桌宠气泡和动作由本地界面处理。重新渲染时，使用锁定的 Blender 源文件运行以下命令。
+本地 WebAssembly 运行 Ayagami 的 `.moc3` 模型加载和变形代码。Ayagami 采用 MIT 或 Apache-2.0（本项目使用 MIT），锁定提交为 `b7bcb8cdedc2adc970ae88fdb6ef6bdbe038ca46`。依赖版本锁在 `tools/pet-runtime/Cargo.lock`，许可文本随 Windows 包放在 `assistant/static/pet/RUNTIME-LICENSES.txt`。WebAssembly 许可仅用于桌宠的本地 worker，界面通过 WebGL 绘制模型。运行时从本机静态目录读取所需文件。[Ayagami 源码](https://github.com/AyagamiDev/ayagami/tree/b7bcb8cdedc2adc970ae88fdb6ef6bdbe038ca46)
+
+重新构建变形模块时，使用 Rust 1.97.0 和 `wasm32-unknown-unknown` 目标。随包提供的模块、纹理和静态预览由 `tools/frontend-vendor.lock.json` 记录 SHA-256。静态预览来自中性姿态的本地渲染，WebGL 无法启动时使用该预览。
 
 ```bash
-blender -b --factory-startup --disable-autoexec 'sillycat(1).blend' --python-exit-code 1 --python tools/render_desktop_pet.py -- cat.png
-magick cat.png -strip -quality 90 assistant/static/xiayuluo-kitten.webp
+cargo +1.97.0 build --manifest-path tools/pet-runtime/Cargo.toml --locked --release --lib --target wasm32-unknown-unknown
+cp tools/pet-runtime/target/wasm32-unknown-unknown/release/xiayuluo_pet_pose.wasm assistant/static/pet/pose.wasm
+python tools/vendor_frontend.py --check
 ```
 
 ## 本地视觉与主动决策组件

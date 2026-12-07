@@ -8,7 +8,7 @@ import pytest
 
 from assistant import __version__
 from assistant.config import Settings
-from tools.smoke_windows_app import smoke
+from tools.smoke_windows_app import PET_FILES, smoke
 
 
 def test_actual_source_backend_smoke_isolated_from_user_settings_and_secrets(tmp_path, monkeypatch):
@@ -23,9 +23,9 @@ def test_actual_source_backend_smoke_isolated_from_user_settings_and_secrets(tmp
     monkeypatch.setenv("DESKTOP_ENABLED", "true")
     monkeypatch.setenv("VOICE_AUTOSTART", "true")
     result = smoke([sys.executable, "-m", "assistant"], __version__)
-    static = Path(__file__).parents[1] / 'assistant/static'
+    pet = Path(__file__).parents[1] / 'assistant/static/pet'
     assert result == {"version": __version__, "voice_running": False, "api_configured": False,
-                      "room_kitten_sha256": sha256((static / 'xiayuluo-kitten.webp').read_bytes()).hexdigest()}
+                      "desktop_pet_assets_sha256": {name: sha256((pet / name).read_bytes()).hexdigest() for name in PET_FILES}}
     assert marker.read_text(encoding="utf-8") == "original data"
     assert list(protected.iterdir()) == [marker]
 

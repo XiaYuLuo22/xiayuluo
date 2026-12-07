@@ -128,6 +128,43 @@ class Desktop:
             raise ValueError("目标区域已变化，请重新截图并确认。")
         return snapshot
 
+    @staticmethod
+    def wait_for_windows_desktop():
+        """Confirm that Explorer's desktop owns the foreground after a click."""
+        if sys.platform != 'win32':
+            return False
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        user32.GetShellWindow.restype = wintypes.HWND
+        user32.GetForegroundWindow.restype = wintypes.HWND
+        user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        user32.FindWindowExW.argtypes = [wintypes.HWND, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR]
+        user32.FindWindowExW.restype = wintypes.HWND
+        shell = user32.GetShellWindow()
+        if not shell:
+            return False
+        shell_owner = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(shell, ctypes.byref(shell_owner))
+        deadline = time.monotonic() + 0.65
+        while True:
+            foreground = user32.GetForegroundWindow()
+            if foreground == shell:
+                return True
+            if foreground:
+                owner = wintypes.DWORD()
+                user32.GetWindowThreadProcessId(foreground, ctypes.byref(owner))
+                name = ctypes.create_unicode_buffer(64)
+                user32.GetClassNameW(foreground, name, len(name))
+                if (owner.value == shell_owner.value and name.value == 'WorkerW'
+                        and user32.FindWindowExW(foreground, None, 'SHELLDLL_DefView', None)):
+                    return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.05)
+
     def click(self, arguments):
         with self.control_lock:
             self.validate_target(arguments)

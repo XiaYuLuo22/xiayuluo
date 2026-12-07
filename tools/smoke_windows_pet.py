@@ -44,7 +44,46 @@ def window_status(user32, handle):
             'topmost': bool(user32.GetWindowLongW(handle, -20) & 0x0008)}  # GWL_EXSTYLE, WS_EX_TOPMOST
 
 
-def verify(executable, version):
+def verify_animation(debug_port, application_url, evidence):
+    from playwright.sync_api import expect, sync_playwright
+
+    endpoint = f'http://127.0.0.1:{debug_port}'
+    with httpx.Client(trust_env=False, timeout=1) as client:
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                targets = client.get(f'{endpoint}/json/list').raise_for_status().json()
+                if any(target.get('url', '').rstrip('/') == application_url for target in targets):
+                    break
+            except (httpx.HTTPError, ValueError):
+                pass
+            if time.monotonic() >= deadline:
+                raise RuntimeError('The installed WebView2 did not expose its local test page.')
+            time.sleep(.1)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.connect_over_cdp(endpoint, timeout=10000)
+        page = next(page for context in browser.contexts for page in context.pages
+                    if page.url.rstrip('/') == application_url)
+        pet = page.locator('#pet-character')
+        expect(pet).to_have_attribute('data-animated', 'true', timeout=12000)
+        canvas = pet.locator('canvas')
+        expect(canvas).to_be_visible()
+        box = canvas.bounding_box()
+        page.mouse.move(box['x'] + box['width'] * .24, box['y'] + box['height'] * .42)
+        page.wait_for_timeout(260)
+        before = canvas.screenshot()
+        page.mouse.move(box['x'] + box['width'] * .76, box['y'] + box['height'] * .42)
+        page.wait_for_timeout(260)
+        if before == canvas.screenshot():
+            raise RuntimeError('The installed Live2D canvas did not change after pointer movement.')
+        pet.press('Enter')
+        expect(page.locator('#pet-reaction')).to_have_text('嗨。')
+        if evidence:
+            page.screenshot(path=evidence / 'windows-live2d.png')
+        return {'live2d_canvas': 'animated', 'keyboard_reaction': True}
+
+
+def verify(executable, version, evidence=None):
     if sys.platform != 'win32':
         raise RuntimeError('Native desktop pet verification requires Windows.')
     user32 = ctypes.windll.user32
@@ -59,9 +98,15 @@ def verify(executable, version):
     with TemporaryDirectory(prefix='xiayuluo-native-smoke-') as temporary:
         directory = Path(temporary)
         port = reserve_port()
+        debug_port = reserve_port()
+        while debug_port == port:
+            debug_port = reserve_port()
         env = isolated_environment(directory, port)
         # The existing mobile setting only selects a known port on the owned loopback listener.
         env.update(MOBILE_ENABLED='true', LOCALAPPDATA=str(directory / 'local'))
+        env['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = (
+            f'--remote-debugging-port={debug_port} --remote-debugging-address=127.0.0.1 '
+            '--enable-unsafe-swiftshader --use-angle=swiftshader')
         process = subprocess.Popen([str(executable.resolve())], cwd=directory, env=env,
                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
@@ -96,6 +141,7 @@ def verify(executable, version):
                 width, height = compact['logical_size']
                 if not compact['topmost'] or abs(width - 380) > 6 or abs(height - 480) > 6:
                     raise RuntimeError(f'The owned window did not become a compact topmost window: {compact}.')
+                animation = verify_animation(debug_port, base, evidence)
                 response = client.post(path, json={'enabled': False})
                 if not response.is_success or response.json().get('enabled') is not False:
                     raise RuntimeError(f'The installed app could not return to the room ({response.status_code}).')
@@ -103,7 +149,7 @@ def verify(executable, version):
                 if restored != original or owned_window(user32, process.pid) != handle:
                     raise RuntimeError(f'The original window placement was not restored: {original} -> {restored}.')
                 return {'normal_size': original['logical_size'], 'pet_size': compact['logical_size'],
-                        'pet_topmost': True, 'same_window_restored': True}
+                        'pet_topmost': True, 'same_window_restored': True, **animation}
         except Exception as error:
             log = directory / 'memory/desktop.log'
             if log.is_file():
@@ -120,5 +166,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('executable', type=Path)
     parser.add_argument('version')
+    parser.add_argument('--evidence', type=Path)
     args = parser.parse_args()
-    print(json.dumps(verify(args.executable, args.version)))
+    print(json.dumps(verify(args.executable, args.version, args.evidence)))
