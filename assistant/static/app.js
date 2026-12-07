@@ -431,7 +431,8 @@ function renderRoomVoice(info) {
   $('#room-stage').dataset.voice = info?.running ? info.phase : 'off';
   const engine = $('#voice-engine');
   engine.hidden = !info?.running;
-  engine.textContent = info?.engine_note || (info?.engine === 'sensevoice'
+  const usedFallback = info?.engine === 'sensevoice' && info.capture?.last_text && info.capture.final_engine === 'vosk';
+  engine.textContent = info?.engine_note || (usedFallback ? '本句使用 Vosk 备用转写' : info?.engine === 'sensevoice'
     ? '本机转写 · SenseVoice 最终稿，Vosk 临时稿' : '本机转写 · Vosk');
 }
 

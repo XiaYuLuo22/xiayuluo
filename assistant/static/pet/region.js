@@ -7,6 +7,16 @@ const pet = document.querySelector('#pet-character');
 let lastUpdate = 0;
 let previous = '';
 let busy = false;
+let compact = document.body.classList.contains('desktop-pet');
+let generation = 0;
+
+new MutationObserver(() => {
+  const enabled = document.body.classList.contains('desktop-pet');
+  if (enabled === compact) return;
+  compact = enabled;
+  generation += 1;
+  previous = '';
+}).observe(document.body, { attributes: true, attributeFilter: ['class'] });
 
 export function syncPetRegion(artwork) {
   const bridge = window.pywebview?.api;
@@ -62,8 +72,9 @@ export function syncPetRegion(artwork) {
   const key = JSON.stringify([width, height, runs]);
   if (!runs.length || key === previous) return;
   busy = true;
+  const submitted = generation;
   void bridge.clip_window(width, height, runs).then((ok) => {
-    previous = ok ? key : '';
+    if (generation === submitted) previous = ok ? key : '';
   }).catch(() => { previous = ''; }).finally(() => { busy = false; });
 }
 
