@@ -1111,13 +1111,21 @@ def test_reply_speech_failure_preserves_successful_text_and_session_switch_stops
 def test_reply_speech_off_then_on_during_generation_never_reads_old_reply(page, browser_app):
     _, app = browser_app
     native = attach_speech(page, app)
+    # Hold the chat request after it has captured its speech generation.
+    # The toggles must finish before the current answer can finish streaming.
+    pending = []
+    page.route('**/api/chat', lambda route: pending.append(route))
     page.locator('#prompt').fill('回复时关闭再开启声音')
-    page.locator('#send').click()
+    with page.expect_request('**/api/chat'):
+        page.locator('#send').click()
     playwright_api.expect(page.locator('#stop')).to_be_visible()
     page.locator('#reply-speech').click()
     playwright_api.expect(page.locator('#reply-speech')).to_have_attribute('aria-pressed', 'false')
     page.locator('#reply-speech').click()
     playwright_api.expect(page.locator('#reply-speech')).to_have_attribute('aria-pressed', 'true')
+    assert len(pending) == 1
+    pending[0].continue_()
+    playwright_api.expect(page.locator('.message.assistant .message-body').last).to_have_text('你好，这是流式回复。')
     playwright_api.expect(page.locator('#stop')).to_be_hidden()
     assert native.enabled and not native.calls
 
