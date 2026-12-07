@@ -1,4 +1,6 @@
 *.cmd text eol=crlf
 assistant/static/vendor/* -text
-assistant/static/pet/* -text
+assistant/static/pet/** -text
+assistant/static/pet/cubism-framework.js -diff
+assistant/static/pet/live2dcubismcore.min.js -diff
 tools/pet-runtime/*.moc3 -text

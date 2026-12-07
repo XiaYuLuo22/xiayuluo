@@ -1,5 +1,3 @@
-import { createRenderer } from './renderer.js';
-
 const pet = document.querySelector('#pet-character');
 const room = document.querySelector('#room-stage');
 const canvas = pet.querySelector('canvas');
@@ -27,13 +25,10 @@ pet.addEventListener('click', () => {
 
 const aim = { x: 0, y: 0 };
 const gaze = { x: 0, y: 0 };
-let draw, worker, interval;
-let ready = false;
+let renderer, interval;
 let visible = false;
-let pending = false;
-let pendingReducedMotion = false;
 let lastFrame = 0;
-let since = performance.now();
+let since;
 
 room.addEventListener('pointermove', (event) => {
   const bounds = pet.getBoundingClientRect();
@@ -45,7 +40,7 @@ room.addEventListener('pointermove', (event) => {
 room.addEventListener('pointerleave', () => { aim.x = aim.y = 0; });
 
 function animate() {
-  if (!ready || !visible || document.hidden || pending) return;
+  if (!renderer || !visible || document.hidden) return;
   const now = performance.now();
   const ease = 1 - Math.exp(-Math.min(now - lastFrame, 100) / 115);
   lastFrame = now;
@@ -59,28 +54,33 @@ function animate() {
   const delight = Math.sin(Math.PI * (1 - touched)) * Math.sqrt(touched);
   const hair = Math.sin(life * 2.1) * 0.21 + (aim.x - gaze.x) * 0.55;
   const mouth = room.dataset.speaking === 'true' ? 0.08 + 0.18 * Math.abs(Math.sin(life * 13) * Math.cos(life * 8)) : 0;
-  pending = true;
-  pendingReducedMotion = reducedMotion.matches;
-  worker.postMessage(pendingReducedMotion
-    ? [0, 0, 1, 0.25, 0, 0, 0]
-    : [gaze.x, gaze.y, eyes, breath, delight, hair, mouth]);
+  try {
+    renderer.draw(...(reducedMotion.matches
+      ? [0, 0, 1, 0.25, 0, 0, 0]
+      : [gaze.x, gaze.y, eyes, breath, delight, hair, mouth]));
+    canvas.hidden = false;
+    pet.dataset.animated = 'true';
+  } catch {
+    showPoster();
+  }
 }
 
 function updateActivity() {
   clearInterval(interval);
-  if (visible && ready && !document.hidden) {
+  if (visible && renderer && !document.hidden) {
     animate();
-    if (!reducedMotion.matches) interval = setInterval(animate, 1000 / 30);
+    if (renderer && !reducedMotion.matches) interval = setInterval(animate, 1000 / 30);
   }
 }
 
 function showPoster() {
   clearInterval(interval);
-  ready = false;
-  worker?.terminate();
+  const previous = renderer;
+  renderer = undefined;
   canvas.hidden = true;
   pet.dataset.animated = 'false';
   hint.textContent = '动效暂不可用';
+  previous?.release();
 }
 
 new IntersectionObserver(([entry]) => {
@@ -93,28 +93,10 @@ reducedMotion.addEventListener('change', updateActivity);
 canvas.addEventListener('webglcontextlost', showPoster, { once: true });
 
 async function start() {
-  const texture = new Image();
-  texture.src = new URL('./arch-chan-texture.png', import.meta.url);
-  await texture.decode();
-  draw = createRenderer(canvas, texture);
-
-  worker = new Worker(new URL('./pose-worker.js', import.meta.url), { type: 'module' });
-  worker.addEventListener('error', showPoster);
-  worker.addEventListener('message', ({ data: frame }) => {
-    if (frame.failed) return showPoster();
-    if (frame.ready) {
-      ready = true;
-      since = performance.now();
-      return updateActivity();
-    }
-    pending = false;
-    if (!ready || !visible || document.hidden) return;
-    if (pendingReducedMotion !== reducedMotion.matches) return animate();
-    try { draw(frame.vertices, frame.draws); }
-    catch { return showPoster(); }
-    canvas.hidden = false;
-    pet.dataset.animated = 'true';
-  });
+  const { createRenderer } = await import('./renderer.js');
+  renderer = await createRenderer(canvas);
+  since = performance.now();
+  updateActivity();
 }
 
 start().catch(showPoster);

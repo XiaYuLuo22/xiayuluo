@@ -117,6 +117,8 @@ def verify_webview(debug_port, application_url, evidence):
           const box = canvas?.getBoundingClientRect();
           return {animated: pet?.dataset.animated, visible: !canvas?.hidden, width: canvas?.width,
             compact: document.body.classList.contains('desktop-pet'), box: box?.toJSON(),
+            model: pet?.querySelector('img')?.alt,
+            cubism: window.Live2DCubismCore?.Version?.csmGetVersion(),
             hint: document.querySelector('#pet-hint')?.textContent};
         })()'''
         call('Emulation.setEmulatedMedia', features=[{'name': 'prefers-reduced-motion', 'value': 'no-preference'}])
@@ -129,6 +131,8 @@ def verify_webview(debug_port, application_url, evidence):
                 raise RuntimeError(f'The installed WebView2 did not render the animated model: {pose}.')
             time.sleep(.15)
         box = pose['box']
+        if pose.get('model') != 'Mao 桌宠' or pose.get('cubism') != 0x05000000:
+            raise RuntimeError(f'The installed WebView2 did not use Mao and the pinned Cubism Core: {pose}.')
         clip = {key: box[key] for key in ('x', 'y', 'width', 'height')}
         y = box['top'] + box['height'] * .39
         frames = []
@@ -142,7 +146,8 @@ def verify_webview(debug_port, application_url, evidence):
         if evidence:
             frame = call('Page.captureScreenshot', format='png')['data']
             (evidence / 'windows-live2d.png').write_bytes(base64.b64decode(frame))
-        return {'live2d_canvas': 'animated', 'capture': 'installed WebView2', 'canvas_width': pose['width']}
+        return {'live2d_canvas': 'animated', 'capture': 'installed WebView2', 'canvas_width': pose['width'],
+                'model': 'Mao', 'cubism_core': '5.0.0'}
 
 
 def verify(executable, version, evidence=None):

@@ -135,7 +135,7 @@ def test_room_opens_without_chat_composer_and_returns_to_the_same_conversation(r
     playwright_api.expect(page.locator('[data-view="home"]')).to_have_attribute('aria-current', 'page')
     artwork = page.locator('#pet-character img')
     playwright_api.expect(artwork).to_have_js_property('naturalWidth', 560)
-    playwright_api.expect(artwork).to_have_attribute('alt', 'Arch-chan 桌宠')
+    playwright_api.expect(artwork).to_have_attribute('alt', 'Mao 桌宠')
     playwright_api.expect(page.locator('#desktop-pet-toggle')).to_be_hidden()
     page.get_by_role('button', name='和桌宠打招呼').press('Enter')
     playwright_api.expect(page.locator('#pet-reaction')).to_have_text('嗨。')
@@ -270,13 +270,19 @@ def test_live2d_pet_draws_and_reacts_offline_with_no_chat_request(browser_app):
         playwright_api.expect(pet.locator('canvas')).to_be_visible()
         page.evaluate('''() => {
             const observed = document.querySelector('#pet-character').dataset;
-            const post = Worker.prototype.postMessage;
-            Worker.prototype.postMessage = function (pose, ...rest) {
-                if (pose[0] < -0.4) observed.testGaze = 'left';
-                if (pose[2] < 0.5) observed.testBlink = 'closed';
-                if (pose[4] > 0.3) observed.testDelight = 'active';
-                if (JSON.stringify(pose) === '[0,0,1,0.25,0,0,0]') observed.testMotion = 'reduced';
-                return post.call(this, pose, ...rest);
+            const model = Live2DCubismCore.Model.prototype;
+            const update = model.update;
+            model.update = function () {
+                const { ids, values } = this.parameters;
+                const value = (id) => values[ids.indexOf(id)];
+                if (value('ParamAngleX') < -6) observed.testGaze = 'left';
+                if (value('ParamEyeLOpen') < 0.5) observed.testBlink = 'closed';
+                if (value('ParamEyeLSmile') > 0.3) observed.testDelight = 'active';
+                if (value('ParamA') > 0.06 && value('ParamEyeLSmile') === 0) observed.testMouth = 'speaking';
+                if (value('ParamAngleX') === 0 && value('ParamEyeLOpen') === 1 && value('ParamBreath') === 0.25) {
+                    observed.testMotion = 'reduced';
+                }
+                return update.call(this);
             };
         }''')
         page.context.set_offline(True)
@@ -286,10 +292,12 @@ def test_live2d_pet_draws_and_reacts_offline_with_no_chat_request(browser_app):
         playwright_api.expect(page.locator('#pet-reaction')).to_have_text('嗨。')
         playwright_api.expect(pet).to_have_attribute('data-test-delight', 'active')
         playwright_api.expect(pet).to_have_attribute('data-test-blink', 'closed')
+        page.locator('#room-stage').evaluate("(room) => room.dataset.speaking = 'true'")
+        playwright_api.expect(pet).to_have_attribute('data-test-mouth', 'speaking')
         page.emulate_media(reduced_motion='reduce')
         playwright_api.expect(pet).to_have_attribute('data-test-motion', 'reduced')
         page.context.set_offline(False)
-        page.route('**/static/pet/pose.wasm', lambda route: route.abort())
+        page.route('**/static/pet/mao/Mao.moc3', lambda route: route.abort())
         page.reload()
         playwright_api.expect(pet).to_have_attribute('data-animated', 'false')
         playwright_api.expect(pet.locator('img')).to_be_visible()

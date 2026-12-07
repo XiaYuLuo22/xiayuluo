@@ -10,8 +10,11 @@ import time
 import httpx
 
 
-PET_FILES = ('index.js', 'pose-worker.js', 'renderer.js', 'pose.wasm', 'arch-chan-texture.png', 'arch-chan.webp',
-             'ARCH-CHAN-LICENSE.txt', 'RUNTIME-LICENSES.txt')
+PET_FILES = (
+    'index.js', 'renderer.js', 'live2dcubismcore.min.js', 'cubism-framework.js',
+    'mao.webp', 'mao/Mao.moc3', 'mao/Mao.pose3.json', 'mao/texture_00.png',
+    'LIVE2D-LICENSES.txt', 'CUBISM-FRAMEWORK-LICENSE.md',
+)
 
 
 def reserve_port():
@@ -45,7 +48,7 @@ def stop_child(process):
             process.wait(timeout=5)
 
 
-def smoke(command, expected_version, *, timeout=30, data_dir=None, training_dir=None, check=None):
+def smoke(command, expected_version, *, timeout=30, data_dir=None, training_dir=None, check=None, check_pet_files=True):
     if not command or isinstance(command, (str, bytes)):
         raise ValueError("Smoke command must be an argument list.")
     with TemporaryDirectory(prefix="xiayuluo-packaged-smoke-") as temporary:
@@ -98,15 +101,13 @@ def smoke(command, expected_version, *, timeout=30, data_dir=None, training_dir=
                         if artwork[:4] != b'RIFF' or artwork[8:12] != b'WEBP':
                             raise RuntimeError(f'Packaged artwork is missing or invalid: {filename}.')
                         result[key] = sha256(artwork).hexdigest()
-                    if '/static/pet/index.js' in root.text:
+                    if check_pet_files and '/static/pet/index.js' in root.text:
                         hashes = {}
                         for filename in PET_FILES:
                             asset = client.get(f'{base}/static/pet/{filename}').raise_for_status()
                             hashes[filename] = sha256(asset.content).hexdigest()
-                            if filename == 'pose.wasm' and not asset.content.startswith(b'\0asm\1\0\0\0'):
-                                raise RuntimeError('Packaged Live2D runtime is invalid.')
-                            if filename == 'pose-worker.js' and "'wasm-unsafe-eval'" not in asset.headers['Content-Security-Policy']:
-                                raise RuntimeError('Packaged Live2D worker cannot compile its local runtime.')
+                            if filename == 'mao/Mao.moc3' and not asset.content.startswith(b'MOC3'):
+                                raise RuntimeError('Packaged Mao Live2D model is invalid.')
                         if "'wasm-unsafe-eval'" in root.headers['Content-Security-Policy']:
                             raise RuntimeError('The room page must keep its original script policy.')
                         result['desktop_pet_assets_sha256'] = hashes

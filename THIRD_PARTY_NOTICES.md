@@ -15,7 +15,15 @@ Python 依赖通过 `pyproject.toml` 和 `requirements.lock` 管理，包括 Fas
 
 ## 桌宠模型
 
-Windows 桌宠使用 Arch-chan 的 Live2D 模型和纹理。作者以 CC0 1.0 发布模型。源版本为 `ed43dcf7e88d56f79d2e42fecb084bf6923f44e0`，许可原文随安装包放在 `assistant/static/pet/ARCH-CHAN-LICENSE.txt`。[作者发布仓库](https://github.com/Speykious/arch-chan/tree/ed43dcf7e88d56f79d2e42fecb084bf6923f44e0)
+Windows 房间和置顶桌宠使用 Live2D 官方样例 **Mao Niziiro**。模型、纹理和姿势来自 Cubism Web Samples 5-r.5 的固定提交。官方样例条款、素材协议和 Cubism Core 协议随包提供，安装时可阅读。[模型来源](https://github.com/Live2D/CubismWebSamples/tree/ed1e0b714826d92469b9e51cacc3346f4e393f03/Samples/Resources/Mao) · [素材与运行库许可](assistant/static/pet/LIVE2D-LICENSES.txt)
+
+This content uses sample data owned and copyrighted by Live2D Inc. The sample data are utilized in accordance with terms and conditions set by Live2D Inc. This content itself is created at the author’s sole discretion.
+
+Mao 使用官方 Cubism Core 5.0.0 和 Cubism Web Framework 5-r.1。Core 保留原始发布字节和版权说明，采用 Live2D Proprietary Software License。Framework 采用 Live2D Open Software License，使用 esbuild 0.25.12 打包模型、姿势、矩阵和 WebGL 渲染模块，原始许可随包提供。模型与运行库的来源及散列记录在 `tools/frontend-vendor.lock.json`，在本机离线加载。静态图来自官方 SDK 渲染的中性姿态。[Core 授权](https://github.com/Live2D/CubismWebSamples/tree/ed1e0b714826d92469b9e51cacc3346f4e393f03/Core) · [Framework 源码](https://github.com/Live2D/CubismWebFramework/tree/2d3596a2b1152b2edb684ded43d38a280ce3f49c) · [SDK 发行条件](https://www.live2d.com/en/download/cubism-sdk/release-license/)
+
+### 0.1.26 的 Arch-chan
+
+0.1.26 使用作者以 CC0 1.0 发布的 Arch-chan 模型和纹理。源版本为 `ed43dcf7e88d56f79d2e42fecb084bf6923f44e0`，许可原文位于 `assistant/static/pet/ARCH-CHAN-LICENSE.txt`。[作者发布仓库](https://github.com/Speykious/arch-chan/tree/ed43dcf7e88d56f79d2e42fecb084bf6923f44e0)
 
 本地 WebAssembly 运行 Ayagami 的 `.moc3` 模型加载和变形代码。Ayagami 采用 MIT 或 Apache-2.0（本项目使用 MIT），锁定提交为 `b7bcb8cdedc2adc970ae88fdb6ef6bdbe038ca46`。依赖版本锁在 `tools/pet-runtime/Cargo.lock`，许可文本随 Windows 包放在 `assistant/static/pet/RUNTIME-LICENSES.txt`。WebAssembly 许可仅用于桌宠的本地 worker，界面通过 WebGL 绘制模型。运行时从本机静态目录读取所需文件。[Ayagami 源码](https://github.com/AyagamiDev/ayagami/tree/b7bcb8cdedc2adc970ae88fdb6ef6bdbe038ca46)
 

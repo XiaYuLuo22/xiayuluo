@@ -11,6 +11,7 @@ AppId=com.xiayuluo.assistant.windows
 AppName=夏鱼洛
 AppVersion={#AppVersion}
 AppPublisher=Xiayuluo
+LicenseFile=..\assistant\static\pet\LIVE2D-LICENSES.txt
 DefaultDirName={code:DefaultDirectory}
 DefaultGroupName=夏鱼洛
 DisableProgramGroupPage=yes

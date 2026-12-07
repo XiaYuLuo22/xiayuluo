@@ -73,7 +73,9 @@ def verify(old, new, baseline):
 
         command = [str(program / 'Xiayuluo.exe')]
         trace('Start and inspect the installed baseline')
-        smoke(command, baseline, data_dir=user_data, training_dir=training, check=check)
+        # The baseline may ship an earlier character and runtime. Its installer
+        # hash is checked by the workflow before verifying the carried-over data.
+        smoke(command, baseline, data_dir=user_data, training_dir=training, check=check, check_pet_files=False)
         install(new, program, training, 'candidate')
         trace('Start and inspect the installed candidate')
         new_result = smoke(command, __version__, data_dir=user_data, training_dir=training, check=check)

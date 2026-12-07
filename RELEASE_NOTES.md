@@ -2,6 +2,11 @@
 
 以下记录源码功能，不代表每个版本均已发布安装包。正式在线发布暂缓；云服务未部署、没有真实私人训练成果，Windows/Android 真机覆盖升级仍待验收。当前说明以 [README.md](README.md) 和各功能文档为准。
 
+## 0.1.27 · Mao 桌宠
+
+- 白色房间和 Windows 置顶小窗换用 Mao。眨眼、视线跟随、点击表情与本地朗读嘴部动作由随包提供的官方 Cubism Web SDK 驱动。[模型与许可](THIRD_PARTY_NOTICES.md#桌宠模型)
+- 图形渲染不可用时显示同一角色的静止姿态。源码 0.1.27 / Android versionCode 28，本轮面向 Windows 测试包。
+
 ## 0.1.26 · Live2D 人物与快捷指令
 
 - 白色房间和置顶桌宠采用 CC0 的 Arch-chan Live2D 模型，支持本地眨眼、转头、表情和朗读嘴部动作。[模型来源与授权](THIRD_PARTY_NOTICES.md#桌宠模型)

@@ -64,7 +64,7 @@ jobs:
               throw 'Installed executable failed its startup check.'
             }
             $petAssets = ($smoke | ConvertFrom-Json -AsHashtable).desktop_pet_assets_sha256
-            $petFiles = @('index.js', 'pose-worker.js', 'renderer.js', 'pose.wasm', 'arch-chan-texture.png', 'arch-chan.webp', 'ARCH-CHAN-LICENSE.txt', 'RUNTIME-LICENSES.txt')
+            $petFiles = @(python -c 'from tools.smoke_windows_app import PET_FILES; print(*PET_FILES, sep=chr(10))')
             if ($null -eq $petAssets -or $petAssets.Count -ne $petFiles.Count) { throw 'Installed desktop pet assets are incomplete.' }
             foreach ($name in $petFiles) {
               $sourceHash = (Get-FileHash -Algorithm SHA256 "assistant/static/pet/$name").Hash.ToLowerInvariant()
@@ -106,6 +106,15 @@ jobs:
           path: |
             dist/desktop/Xiayuluo-Windows.zip
             dist/desktop/Xiayuluo-Setup.exe
+            dist/desktop/windows-test-verification.json
+            dist/desktop/windows-tests.xml
+            dist/desktop/windows-command-verification.json
+            dist/desktop/windows-live2d.png
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Xiayuluo-Windows-test-evidence
+          path: |
             dist/desktop/windows-test-verification.json
             dist/desktop/windows-tests.xml
             dist/desktop/windows-command-verification.json

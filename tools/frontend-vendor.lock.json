@@ -56,6 +56,46 @@
       "path": "tools/pet-runtime/ArchChan.moc3",
       "source": "https://github.com/Speykious/arch-chan/blob/ed43dcf7e88d56f79d2e42fecb084bf6923f44e0/Live2D/Arch%20Chan%20Model0.moc3",
       "sha256": "edd79490147c4920d16dc7c80dffe3fc998db0e599c9024c884fd9d4e1041f9b"
+    },
+    {
+      "path": "assistant/static/pet/live2dcubismcore.min.js",
+      "source": "https://github.com/Open-LLM-VTuber/Open-LLM-VTuber-Web/blob/d176e7df2366952e3bacbf12cf9a8b18a4315932/src/renderer/WebSDK/Core/live2dcubismcore.min.js",
+      "sha256": "942783587666a3a1bddea93afd349e26f798ed19dcd7a52449d0ae3322fcff7c"
+    },
+    {
+      "path": "assistant/static/pet/cubism-framework.js",
+      "source": "https://github.com/Live2D/CubismWebFramework/tree/2d3596a2b1152b2edb684ded43d38a280ce3f49c",
+      "sha256": "29567616c9e04ccd9f66c934e0af92f447a214348a92bb98833e248d896ddd4a"
+    },
+    {
+      "path": "assistant/static/pet/CUBISM-FRAMEWORK-LICENSE.md",
+      "source": "https://github.com/Live2D/CubismWebFramework/blob/2d3596a2b1152b2edb684ded43d38a280ce3f49c/LICENSE.md",
+      "sha256": "7ed849bff1e6499aa7cd882e47d246ddbbe06817c1e84cb974df949488302614"
+    },
+    {
+      "path": "assistant/static/pet/LIVE2D-LICENSES.txt",
+      "source": "https://www.live2d.com/eula/live2d-proprietary-software-license-agreement_en.html",
+      "sha256": "4b8e7201e8711b8bbcbe722c47e55b165ebbda550381da1bb7386146a7649102"
+    },
+    {
+      "path": "assistant/static/pet/mao/Mao.moc3",
+      "source": "https://github.com/Live2D/CubismWebSamples/blob/ed1e0b714826d92469b9e51cacc3346f4e393f03/Samples/Resources/Mao/Mao.moc3",
+      "sha256": "ad5195b39e35e0da8ba0c825ad9cc2d60571502007f6f7d4f00963b768bb90d8"
+    },
+    {
+      "path": "assistant/static/pet/mao/Mao.pose3.json",
+      "source": "https://github.com/Live2D/CubismWebSamples/blob/ed1e0b714826d92469b9e51cacc3346f4e393f03/Samples/Resources/Mao/Mao.pose3.json",
+      "sha256": "efac160eccb7183ee6555d4e53a739042e1c55b92f59a99c2e4bed8e73a5ab91"
+    },
+    {
+      "path": "assistant/static/pet/mao/texture_00.png",
+      "source": "https://github.com/Live2D/CubismWebSamples/blob/ed1e0b714826d92469b9e51cacc3346f4e393f03/Samples/Resources/Mao/Mao.2048/texture_00.png",
+      "sha256": "0b97283d69e62d346bcca25f8a91a5dd477f2e668ad9801b15fa7f108631c624"
+    },
+    {
+      "path": "assistant/static/pet/mao.webp",
+      "source": "Neutral pose rendered by the bundled Cubism Core and Web Framework",
+      "sha256": "853297d82ebab9507de1a6c41e46132a3f8ff689f9eb5b1f6bd3f31f1a29e18b"
     }
   ]
 }

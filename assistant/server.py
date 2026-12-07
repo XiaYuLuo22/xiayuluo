@@ -420,11 +420,7 @@ def create_app(settings=None, *, memory=None, transport=None):
         response.headers["Cache-Control"] = "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
-        script_sources = "'self'"
-        if request.url.path == "/static/pet/pose-worker.js":
-            # The fixed local pose solver runs in this worker's separate CSP context.
-            script_sources += " 'wasm-unsafe-eval'"
-        response.headers["Content-Security-Policy"] = f"default-src 'self'; img-src 'self' data: blob:; style-src 'self'; script-src {script_sources}; frame-ancestors 'none'"
+        response.headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; frame-ancestors 'none'"
         return response
 
     async def authorize(request: Request):
