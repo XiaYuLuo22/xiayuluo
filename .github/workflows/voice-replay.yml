@@ -32,7 +32,10 @@ jobs:
             "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/$model.tar.bz2" -o "$work/model.tar.bz2"
           printf '%s  %s\n' '7d1efa2138a65b0b488df37f8b89e3d91a60676e416f515b952358d83dfd347e' "$work/model.tar.bz2" | sha256sum -c -
           tar -xjf "$work/model.tar.bz2" -C "$work" -- "$model/model.int8.onnx" "$model/tokens.txt" "$model/test_wavs/zh.wav"
-          python -m tools.prepare_voice_replay "$work" "$work/$model/test_wavs/zh.wav"
+          curl --fail --silent --show-error --location --max-time 120 --max-filesize 66000000 \
+            'https://github.com/outliner/asr-cpu-benchmark-2026/releases/download/v2026-10-23/AISHELL-1-45min-wav.zip' \
+            -o "$work/aishell1.zip"
+          python -m tools.prepare_aishell_subset "$work/aishell1.zip" "$work"
           python -m tools.benchmark_voice "$work/recordings.jsonl" --vosk-model assistant/voice-model \
             --sensevoice-model "$work/$model/model.int8.onnx" --sensevoice-tokens "$work/$model/tokens.txt" \
             --output "$work/asr-replay.json" | tee "$work/asr-metrics.json"
@@ -57,6 +60,7 @@ jobs:
           name: Xiayuluo-ASR-replay
           path: |
             ${{ runner.temp }}/voice-replay/source.txt
+            ${{ runner.temp }}/voice-replay/recordings.jsonl
             ${{ runner.temp }}/voice-replay/asr-replay.json
             ${{ runner.temp }}/voice-replay/asr-metrics.json
           if-no-files-found: error
