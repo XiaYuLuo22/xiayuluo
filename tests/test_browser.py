@@ -228,6 +228,51 @@ def test_desktop_pet_shortcuts_restore_room_and_keep_chat_draft(room_page, brows
     assert not app.state.model_requests
 
 
+def test_companion_starts_in_pet_mode_and_drives_mao_without_input(browser_app):
+    _, app = browser_app
+    changes = []
+
+    async def mode(enabled):
+        changes.append(enabled)
+
+    async def resize(size):
+        changes.append(size)
+
+    app.state.presentation = 'desktop'
+    app.state.native_window_open = True
+    app.state.set_desktop_pet = mode
+    app.state.resize_desktop_pet = resize
+    app.state.desktop_pet_start_pending = True
+    with browser_room(browser_app, software_webgl=True) as page:
+        page.set_viewport_size({'width': 380, 'height': 480})
+        pet = page.locator('#pet-character')
+        playwright_api.expect(page.locator('body.desktop-pet')).to_be_visible()
+        playwright_api.expect(pet).to_have_attribute('data-animated', 'true')
+        page.evaluate('''() => {
+            const pet = document.querySelector('#pet-character');
+            const model = Live2DCubismCore.Model.prototype;
+            const update = model.update;
+            model.update = function () {
+                const {ids, values} = this.parameters;
+                if (values[ids.indexOf('ParamArmLB01')] < -12) pet.dataset.companionWave = 'true';
+                return update.call(this);
+            };
+        }''')
+        app.state.companion.last = {'id': 1, 'at': time.monotonic(), 'motion': 'wave', 'message': '窗边的花又冒出了一片叶子。'}
+        playwright_api.expect(page.locator('#pet-utterance')).to_have_text('窗边的花又冒出了一片叶子。')
+        playwright_api.expect(pet).to_have_attribute('data-companion-wave', 'true', timeout=8000)
+        assert changes == [True]
+        page.keyboard.press('Escape')
+        playwright_api.expect(page.locator('.topbar')).to_be_visible()
+        page.locator('[data-view="settings"]').click()
+        with page.expect_response(lambda response: response.url.endswith('/api/window/desktop-pet')
+                                  and response.request.post_data_json.get('size') == 'large'):
+            page.locator('#desktop-pet-size').select_option('large')
+        playwright_api.expect(page.locator('#desktop-pet-size')).to_have_value('large')
+        assert changes == [True, False, 'large']
+        assert app.state.pet_preferences.size == 'large'
+
+
 def test_room_command_requires_mouse_grant_and_tracks_confirmation(room_page, browser_app):
     page = room_page
     _, app = browser_app
