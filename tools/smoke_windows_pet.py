@@ -1,7 +1,9 @@
 """Verify the installed app can resize and pin its own Windows window."""
 import argparse
+import base64
 import ctypes
 from ctypes import wintypes
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -9,6 +11,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import time
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -70,6 +73,78 @@ def verify_animation(user32, bounds, evidence):
     raise RuntimeError(f'The installed character did not move in native capture ({different} changed pixels).')
 
 
+def verify_webview(debug_port, application_url, evidence):
+    from PIL import Image, ImageChops
+    from websockets.sync.client import connect
+
+    deadline = time.monotonic() + 10
+    page_socket = None
+    with httpx.Client(trust_env=False, timeout=1) as client:
+        while time.monotonic() < deadline and not page_socket:
+            try:
+                targets = client.get(f'http://127.0.0.1:{debug_port}/json/list').raise_for_status().json()
+                page_socket = next((item['webSocketDebuggerUrl'] for item in targets
+                                    if item.get('url', '').rstrip('/') == application_url), None)
+            except (httpx.HTTPError, ValueError):
+                pass
+            if not page_socket:
+                time.sleep(.15)
+    if not page_socket:
+        raise RuntimeError('The installed WebView2 did not expose the isolated loopback test page.')
+    address = urlsplit(page_socket)
+    if address.scheme != 'ws' or address.hostname != '127.0.0.1' or address.port != debug_port:
+        raise RuntimeError('Unexpected address for the installed WebView2 test page.')
+
+    with connect(page_socket, open_timeout=5, close_timeout=1, proxy=None, max_size=4 * 1024 * 1024) as socket:
+        sequence = 0
+
+        def call(method, **params):
+            nonlocal sequence
+            sequence += 1
+            socket.send(json.dumps({'id': sequence, 'method': method, 'params': params}))
+            deadline = time.monotonic() + 5
+            while (remaining := deadline - time.monotonic()) > 0:
+                packet = json.loads(socket.recv(timeout=remaining))
+                if packet.get('id') == sequence:
+                    if packet.get('error'):
+                        raise RuntimeError(f'WebView2 test method failed: {method}.')
+                    return packet['result']
+            raise RuntimeError(f'WebView2 test timed out: {method}.')
+
+        read_pose = '''(() => {
+          const pet = document.querySelector('#pet-character');
+          const canvas = pet?.querySelector('canvas');
+          const box = canvas?.getBoundingClientRect();
+          return {animated: pet?.dataset.animated, visible: !canvas?.hidden, width: canvas?.width,
+            compact: document.body.classList.contains('desktop-pet'), box: box?.toJSON(),
+            hint: document.querySelector('#pet-hint')?.textContent};
+        })()'''
+        call('Emulation.setEmulatedMedia', features=[{'name': 'prefers-reduced-motion', 'value': 'no-preference'}])
+        deadline = time.monotonic() + 10
+        while True:
+            pose = call('Runtime.evaluate', expression=read_pose, returnByValue=True)['result'].get('value', {})
+            if pose.get('animated') == 'true' and pose.get('visible') and pose.get('compact'):
+                break
+            if time.monotonic() >= deadline or pose.get('animated') == 'false':
+                raise RuntimeError(f'The installed WebView2 did not render the animated model: {pose}.')
+            time.sleep(.15)
+        box = pose['box']
+        clip = {key: box[key] for key in ('x', 'y', 'width', 'height')}
+        y = box['top'] + box['height'] * .39
+        frames = []
+        for offset in (.24, .76):
+            call('Input.dispatchMouseEvent', type='mouseMoved', x=box['left'] + box['width'] * offset, y=y)
+            time.sleep(.3)
+            frame = call('Page.captureScreenshot', format='png', clip={**clip, 'scale': 1})['data']
+            frames.append(Image.open(BytesIO(base64.b64decode(frame))).convert('RGB'))
+        if not ImageChops.difference(*frames).getbbox():
+            raise RuntimeError('The installed WebView2 drew a static character after two pointer movements.')
+        if evidence:
+            frame = call('Page.captureScreenshot', format='png')['data']
+            (evidence / 'windows-live2d.png').write_bytes(base64.b64decode(frame))
+        return {'live2d_canvas': 'animated', 'capture': 'installed WebView2', 'canvas_width': pose['width']}
+
+
 def verify(executable, version, evidence=None):
     if sys.platform != 'win32':
         raise RuntimeError('Native desktop pet verification requires Windows.')
@@ -85,9 +160,15 @@ def verify(executable, version, evidence=None):
     with TemporaryDirectory(prefix='xiayuluo-native-smoke-') as temporary:
         directory = Path(temporary)
         port = reserve_port()
+        debug_port = reserve_port()
+        while debug_port == port:
+            debug_port = reserve_port()
         env = isolated_environment(directory, port)
         # The existing mobile setting only selects a known port on the owned loopback listener.
         env.update(MOBILE_ENABLED='true', LOCALAPPDATA=str(directory / 'local'))
+        env['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = (
+            f'--remote-debugging-port={debug_port} --remote-debugging-address=127.0.0.1 '
+            '--enable-unsafe-swiftshader --use-angle=swiftshader')
         client_animations = wintypes.BOOL()
         change_motion = (os.environ.get('GITHUB_ACTIONS') == 'true'
                          and user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(client_animations), 0)
@@ -130,7 +211,13 @@ def verify(executable, version, evidence=None):
                 width, height = compact['logical_size']
                 if not compact['topmost'] or abs(width - 380) > 6 or abs(height - 480) > 6:
                     raise RuntimeError(f'The owned window did not become a compact topmost window: {compact}.')
-                animation = verify_animation(user32, compact['bounds'], evidence)
+                try:
+                    animation = verify_webview(debug_port, base, evidence)
+                except Exception as webview_probe:
+                    try:
+                        animation = verify_animation(user32, compact['bounds'], evidence)
+                    except Exception as error:
+                        raise RuntimeError(f'WebView2 probe: {webview_probe}. Native capture: {error}') from error
                 response = client.post(path, json={'enabled': False})
                 if not response.is_success or response.json().get('enabled') is not False:
                     raise RuntimeError(f'The installed app could not return to the room ({response.status_code}).')
