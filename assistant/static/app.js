@@ -813,7 +813,7 @@ function renderDesktopPet(info) {
   const button = $('#desktop-pet-toggle');
   button.hidden = !desktopPet.available && !desktopPet.enabled;
   button.disabled = !desktopPet.available || !!desktopPetTransition;
-  button.title = desktopPet.enabled ? '' : '置顶桌宠，拖动人物可移动';
+  button.title = desktopPet.enabled ? '' : '置顶桌宠（F8），拖动人物可移动';
   $('#desktop-pet-label').textContent = desktopPet.enabled ? '回到房间' : '桌宠模式';
 }
 async function setDesktopPet(enabled) {
@@ -1618,6 +1618,12 @@ document.querySelectorAll('[data-suggestion]').forEach((node) => node.addEventLi
 }));
 document.addEventListener('keydown', (event) => {
   if (event.isComposing) return;
+  if (event.key === 'F8' && !event.repeat && desktopPet.available && state.view === 'home'
+      && !document.querySelector('dialog[open]')) {
+    event.preventDefault();
+    $('#desktop-pet-toggle').click();
+    return;
+  }
   if (event.key === 'Escape' && desktopPet.enabled && !document.querySelector('dialog[open]')) {
     event.preventDefault();
     void guarded(() => setDesktopPet(false))();
