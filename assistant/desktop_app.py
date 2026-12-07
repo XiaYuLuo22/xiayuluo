@@ -1,4 +1,7 @@
 """Native desktop window and an owned loopback service, in one process."""
+import asyncio
+from concurrent.futures import Future
+from contextlib import suppress
 from dataclasses import replace
 import logging
 import json
@@ -203,6 +206,61 @@ def update_location_safe(install_dir, config_file, settings):
         return False
 
 
+def desktop_pet_controller(window):
+    room_placement = None
+
+    async def set_mode(enabled):
+        from System import Action
+        from System.Drawing import Point
+        from System.Windows.Forms import FormWindowState, Screen
+
+        form = window.native
+        result = Future()
+
+        def restore(placement):
+            bounds, state, maximize_box, on_top = placement
+            form.WindowState = FormWindowState.Normal
+            form.MaximizeBox = maximize_box
+            form.Bounds = bounds
+            form.WindowState = state
+            window.on_top = on_top
+
+        def apply():
+            nonlocal room_placement
+            if not result.set_running_or_notify_cancel():
+                return
+            before = None
+            try:
+                state = form.WindowState
+                bounds = form.Bounds if state == FormWindowState.Normal else form.RestoreBounds
+                before = bounds, state, form.MaximizeBox, window.on_top
+                if enabled:
+                    area = Screen.FromControl(form).WorkingArea
+                    form.WindowState = FormWindowState.Normal
+                    form.MaximizeBox = False
+                    window.resize(380, 480)
+                    form.Location = Point(max(area.Left, area.Right - form.Width - 16), area.Top + 16)
+                    window.on_top = True
+                    room_placement = before
+                else:
+                    restore(room_placement)
+                    room_placement = None
+                result.set_result(None)
+            except Exception as error:
+                if before is not None:
+                    with suppress(Exception):
+                        restore(before)
+                logging.getLogger(__name__).warning('Could not switch the desktop pet window', exc_info=True)
+                result.set_exception(error)
+
+        # A close handler can be waiting for the local service on the GUI thread.
+        # Queue the change and bound the wait instead of blocking that thread.
+        form.BeginInvoke(Action(apply))
+        await asyncio.wait_for(asyncio.wrap_future(result), timeout=3)
+
+    return set_mode
+
+
 def run_window(settings, config_file, *, webview_module=None, debug=False, instance=None):
     if webview_module is None:
         try:
@@ -223,10 +281,12 @@ def run_window(settings, config_file, *, webview_module=None, debug=False, insta
         webview_module.settings["ALLOW_DOWNLOADS"] = True
         webview_module.settings["IGNORE_SSL_ERRORS"] = False
         window = webview_module.create_window("夏鱼洛", service.url, width=1440, height=960,
-            min_size=(760, 600), background_color="#fcfcfb", text_select=True,
+            min_size=(360, 400), background_color="#fcfaf8", text_select=True,
             confirm_close=True)
         if window is None:
             raise RuntimeError("无法创建桌面窗口。")
+        if sys.platform == "win32":
+            service.app.state.set_desktop_pet = desktop_pet_controller(window)
         if sys.platform == "win32" and getattr(sys, "frozen", False):
             install_dir = Path(sys.executable).resolve().parent
             # Never swap an installation containing configured memory/config data.

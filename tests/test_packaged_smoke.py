@@ -23,9 +23,9 @@ def test_actual_source_backend_smoke_isolated_from_user_settings_and_secrets(tmp
     monkeypatch.setenv("DESKTOP_ENABLED", "true")
     monkeypatch.setenv("VOICE_AUTOSTART", "true")
     result = smoke([sys.executable, "-m", "assistant"], __version__)
-    artwork = Path(__file__).parents[1] / 'assistant/static/xiayuluo-room.webp'
+    static = Path(__file__).parents[1] / 'assistant/static'
     assert result == {"version": __version__, "voice_running": False, "api_configured": False,
-                      "room_artwork_sha256": sha256(artwork.read_bytes()).hexdigest()}
+                      "room_kitten_sha256": sha256((static / 'xiayuluo-kitten.webp').read_bytes()).hexdigest()}
     assert marker.read_text(encoding="utf-8") == "original data"
     assert list(protected.iterdir()) == [marker]
 

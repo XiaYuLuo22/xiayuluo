@@ -10,24 +10,45 @@ import time
 import httpx
 
 
+def reserve_port():
+    with socket.socket() as listener:
+        listener.bind(('127.0.0.1', 0))
+        return listener.getsockname()[1]
+
+
+def isolated_environment(directory, port, *, data_dir=None, training_dir=None):
+    environment = {name: value for name, value in os.environ.items()
+                   if not name.endswith(('API_KEY', 'MODEL_KEY'))}
+    environment.update(ASSISTANT_DATA_DIR=str(data_dir or directory / 'memory'), ASSISTANT_PORT=str(port),
+        ASSISTANT_TRAINING_DIR=str(training_dir or directory / 'training'),
+        CLOUD_SYNC_URL='', CLOUD_SYNC_DEVICE_TOKEN='',
+        MOBILE_ENABLED='false', DESKTOP_ENABLED='false', VOICE_AUTOSTART='false',
+        APPROVAL_MODE='manual', CHAT_PROVIDER='codex', CODEX_WORKSPACE='',
+        CODEX_EXECUTABLE=str(directory / 'disabled-codex'),
+        OPENAI_BASE_URL='https://api.openai.com/v1', OPENAI_MODEL='gpt-4.1-mini')
+    environment.pop('XIAYULUO_UPDATE_HEALTH', None)
+    return environment
+
+
+def stop_child(process):
+    # Popen owns this exact child. Never kill another app by name or port.
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
+
+
 def smoke(command, expected_version, *, timeout=30, data_dir=None, training_dir=None, check=None):
     if not command or isinstance(command, (str, bytes)):
         raise ValueError("Smoke command must be an argument list.")
     with TemporaryDirectory(prefix="xiayuluo-packaged-smoke-") as temporary:
         directory = Path(temporary)
-        with socket.socket() as listener:
-            listener.bind(("127.0.0.1", 0))
-            port = listener.getsockname()[1]
-        environment = {name: value for name, value in os.environ.items()
-                       if not name.endswith(("API_KEY", "MODEL_KEY"))}
-        environment.update(ASSISTANT_DATA_DIR=str(data_dir or directory / "memory"), ASSISTANT_PORT=str(port),
-            ASSISTANT_TRAINING_DIR=str(training_dir or directory / 'training'),
-            CLOUD_SYNC_URL='', CLOUD_SYNC_DEVICE_TOKEN='',
-            ASSISTANT_PACKAGED_SMOKE="1",
-            MOBILE_ENABLED="false", DESKTOP_ENABLED="false", VOICE_AUTOSTART="false",
-            APPROVAL_MODE="manual", CHAT_PROVIDER="codex", CODEX_WORKSPACE="",
-            CODEX_EXECUTABLE=str(directory / "disabled-codex"),
-            OPENAI_BASE_URL="https://api.openai.com/v1", OPENAI_MODEL="gpt-4.1-mini")
+        port = reserve_port()
+        environment = isolated_environment(directory, port, data_dir=data_dir, training_dir=training_dir)
+        environment['ASSISTANT_PACKAGED_SMOKE'] = '1'
         process = subprocess.Popen([*command, "--serve"], cwd=directory, env=environment,
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -65,11 +86,14 @@ def smoke(command, expected_version, *, timeout=30, data_dir=None, training_dir=
                     if "夏鱼洛" not in root.text or runtime.get("version") != expected_version:
                         raise RuntimeError("Packaged backend resources or version do not match the build.")
                     result = {"version": expected_version, "voice_running": False, "api_configured": False}
-                    if 'xiayuluo-room.webp' in root.text:
-                        artwork = client.get(base + '/static/xiayuluo-room.webp').raise_for_status().content
+                    for filename, key in [('xiayuluo-room.webp', 'room_artwork_sha256'),
+                                          ('xiayuluo-kitten.webp', 'room_kitten_sha256')]:
+                        if filename not in root.text:
+                            continue
+                        artwork = client.get(f'{base}/static/{filename}').raise_for_status().content
                         if artwork[:4] != b'RIFF' or artwork[8:12] != b'WEBP':
-                            raise RuntimeError('Packaged room artwork is missing or invalid.')
-                        result['room_artwork_sha256'] = sha256(artwork).hexdigest()
+                            raise RuntimeError(f'Packaged artwork is missing or invalid: {filename}.')
+                        result[key] = sha256(artwork).hexdigest()
                     if (runtime.get("presentation") != "service" or status.get("mobile", {}).get("enabled") is not False
                             or status.get("desktop", {}).get("available") is not False
                             or status.get("model", {}).get("api_configured") is not False
@@ -90,11 +114,4 @@ def smoke(command, expected_version, *, timeout=30, data_dir=None, training_dir=
                     return result
             raise RuntimeError("Packaged backend did not become ready within the smoke timeout.")
         finally:
-            # Popen owns this exact child. Never kill another app by name or port.
-            if process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait(timeout=5)
+            stop_child(process)

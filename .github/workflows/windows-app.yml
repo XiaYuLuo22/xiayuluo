@@ -53,9 +53,11 @@ jobs:
           $version = python -c 'from assistant import __version__; print(__version__)'
           $smoke = python -c 'import json, sys; from tools.smoke_windows_app import smoke; print(json.dumps(smoke([sys.argv[1]], sys.argv[2])))' $app $version
           if ($LASTEXITCODE -ne 0) { throw 'Installed executable failed its startup check.' }
-          $artworkHash = ($smoke | ConvertFrom-Json).room_artwork_sha256
-          $sourceArtworkHash = (Get-FileHash -Algorithm SHA256 'assistant/static/xiayuluo-room.webp').Hash.ToLowerInvariant()
-          if ($artworkHash -ne $sourceArtworkHash) { throw 'Installed room artwork does not match the build source.' }
+          $kittenHash = ($smoke | ConvertFrom-Json).room_kitten_sha256
+          $sourceKittenHash = (Get-FileHash -Algorithm SHA256 'assistant/static/xiayuluo-kitten.webp').Hash.ToLowerInvariant()
+          if ($kittenHash -ne $sourceKittenHash) { throw 'Installed kitten artwork does not match the build source.' }
+          $nativePet = python -m tools.smoke_windows_pet $app $version
+          if ($LASTEXITCODE -ne 0) { throw 'Installed desktop pet failed its native window check.' }
           $setupSignature = (Get-AuthenticodeSignature $installer).Status.ToString()
           $appSignature = (Get-AuthenticodeSignature $app).Status.ToString()
           $testSignatureStates = @('Valid', 'NotSigned')
@@ -70,10 +72,11 @@ jobs:
             installer_authenticode = $setupSignature
             executable_authenticode = $appSignature
             installed_backend = 'passed'
-            room_artwork_sha256 = $artworkHash
+            room_kitten_sha256 = $kittenHash
+            native_pet = ($nativePet | ConvertFrom-Json -AsHashtable)
           }
-          $verification | ConvertTo-Json | Set-Content -Encoding utf8 'dist/desktop/windows-test-verification.json'
-          Write-Output "::notice title=Windows test verification::$($verification | ConvertTo-Json -Compress)"
+          $verification | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 'dist/desktop/windows-test-verification.json'
+          Write-Output "::notice title=Windows test verification::$($verification | ConvertTo-Json -Depth 4 -Compress)"
       - uses: actions/upload-artifact@v4
         with:
           name: Xiayuluo-Windows-test

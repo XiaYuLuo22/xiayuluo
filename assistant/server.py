@@ -113,6 +113,10 @@ class InteractionRequest(Payload):
     typing: bool = Field(strict=True)
 
 
+class DesktopPetRequest(Payload):
+    enabled: bool = Field(strict=True)
+
+
 class SpeechRequest(Payload):
     enabled: bool = Field(strict=True)
     voice_id: str | None = Field(default=None, max_length=2000)
@@ -207,6 +211,9 @@ def create_app(settings=None, *, memory=None, transport=None):
     app.state.voice = None
     app.state.speech = None  # Only the owned native window initializes local TTS.
     app.state.native_window_open = False
+    app.state.set_desktop_pet = None
+    app.state.desktop_pet_enabled = False
+    desktop_pet_lock = asyncio.Lock()
     app.state.greeting_claimed = False
     app.state.greeting_wait_started = None
     app.state.autonomy_scheduler = None
@@ -310,6 +317,10 @@ def create_app(settings=None, *, memory=None, transport=None):
     def native_control_ready():
         return (app.state.presentation == 'desktop' and app.state.native_window_open
                 and not app.state.updating and app.state.startup_gate.ready())
+
+    def desktop_pet_status():
+        return {'available': app.state.set_desktop_pet is not None and native_control_ready(),
+                'enabled': app.state.desktop_pet_enabled}
 
     def decision_eligible():
         return (native_control_ready() and not active_sessions
@@ -472,7 +483,8 @@ def create_app(settings=None, *, memory=None, transport=None):
         return {"runtime": {"name": "夏鱼洛", "version": __version__, "platform": platform.system(),
                             "python": platform.python_version(), "uptime_seconds": int(time.monotonic() - started_at),
                             "presentation": app.state.presentation, "config_file": app.state.config_file,
-                            "update_supported": app.state.install_update is not None},
+                            "update_supported": app.state.install_update is not None,
+                            "desktop_pet": desktop_pet_status()},
                 "model": {"configured": bool(settings.api_key) if provider == "api" else dialogue_ready,
                           "name": settings.model if provider == "api" else "Codex · ChatGPT 登录",
                           "endpoint": public_endpoint if provider == "api" else "本机官方 CLI",
@@ -545,6 +557,21 @@ def create_app(settings=None, *, memory=None, transport=None):
     def local_attention(request):
         if voice_owner(request).startswith("phone:"):
             raise HTTPException(403, "主动关怀仅在电脑本机设置，手机不能开启或读取电脑观察。")
+
+    @app.post('/api/window/desktop-pet', dependencies=auth)
+    async def desktop_pet(body: DesktopPetRequest, request: Request):
+        if voice_owner(request) != 'desktop':
+            raise HTTPException(403, '桌宠窗口仅在电脑本机设置。')
+        async with desktop_pet_lock:
+            if not desktop_pet_status()['available']:
+                raise HTTPException(409, '桌宠窗口当前不可用，请在 Windows App 内重试。')
+            if body.enabled != app.state.desktop_pet_enabled:
+                try:
+                    await app.state.set_desktop_pet(body.enabled)
+                except Exception as error:
+                    raise HTTPException(409, '无法切换桌宠窗口，请稍后重试。') from error
+                app.state.desktop_pet_enabled = body.enabled
+            return desktop_pet_status()
 
     @app.post('/api/interaction', dependencies=auth)
     async def interaction(body: InteractionRequest, request: Request):

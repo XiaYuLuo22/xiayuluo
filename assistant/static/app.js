@@ -5,7 +5,7 @@ const debug = window.DebugConsole;
 const state = { token: '', status: null, view: 'home', session: null, mode: 'chat', busy: false, controller: null,
   tier: 'first', action: null, plugin: null, mouseControl: { enabled: false, available: false },
   mouseKnown: false, mouseChanging: false, mouseVersion: 0,
-  sessions: [], developer: false, historyStamp: '', syncing: false, syncFailed: false, provider: 'auto' };
+  sessions: [], creatingSession: false, developer: false, historyStamp: '', syncing: false, syncFailed: false, provider: 'auto' };
 const levels = [
   { id: 'temporary', title: '临时性记忆', label: 'TEMPORARY', detail: '当前对话 · 闲置 2 小时', note: '重启后清空' },
   { id: 'first', title: '一级记忆', label: 'LEVEL 01', detail: '近期片段 · 7 天', note: '检索 3 次晋升二级' },
@@ -414,7 +414,8 @@ function renderRoomVoice(info) {
   if (indicator.textContent !== label) indicator.textContent = label;
   indicator.dataset.state = !info || info.phase === 'error' ? 'attention' : info.running ? 'active' : 'idle';
   indicator.title = info?.message || info?.reason || indicator.textContent;
-  $('#room-voice-action').textContent = voiceRunning ? '停止监听' : info?.available ? '开启语音' : '语音设置';
+  $('#room-voice-action-label').textContent = voiceRunning ? '停止监听' : info?.available ? '开启语音' : '语音设置';
+  $('#room-stage').dataset.voice = info?.running ? info.phase : 'off';
 }
 
 function renderVoiceCapture(info) {
@@ -767,12 +768,59 @@ function setMode(mode) {
   renderMouseControl();
   if (state.status) debug.runtime(state.status, state.session, mode);
 }
+
+let desktopPet = { available: false, enabled: false };
+let desktopPetTransition = null, desktopPetVersion = 0;
+function renderDesktopPet(info) {
+  desktopPet = info || { available: false, enabled: false };
+  document.body.classList.toggle('desktop-pet', desktopPet.enabled);
+  const button = $('#desktop-pet-toggle');
+  button.hidden = !desktopPet.available && !desktopPet.enabled;
+  button.disabled = !desktopPet.available || !!desktopPetTransition;
+  button.title = desktopPet.enabled ? '恢复房间窗口' : '置顶小窗口，拖动标题栏可移动';
+  $('#desktop-pet-label').textContent = desktopPet.enabled ? '回到房间' : '桌宠模式';
+}
+async function setDesktopPet(enabled) {
+  if (desktopPetTransition) await desktopPetTransition;
+  if (desktopPet.enabled === enabled) return;
+  desktopPetVersion += 1;
+  desktopPetTransition = post('/api/window/desktop-pet', { enabled }).then(renderDesktopPet);
+  $('#desktop-pet-toggle').disabled = true;
+  try { await desktopPetTransition; }
+  finally {
+    desktopPetTransition = null;
+    desktopPetVersion += 1;
+    $('#desktop-pet-toggle').disabled = !desktopPet.available;
+  }
+}
+$('#desktop-pet-toggle').addEventListener('click', guarded(() => setDesktopPet(!desktopPet.enabled)));
+
+let reactionTimer, nextReaction = 0;
+$('#pet-cat').addEventListener('click', () => {
+  const cat = $('#pet-cat');
+  const reactions = ['喵！', '呼噜……', '再摸一下？'];
+  clearTimeout(reactionTimer);
+  $('#pet-reaction').textContent = reactions[nextReaction];
+  nextReaction = (nextReaction + 1) % reactions.length;
+  cat.classList.remove('petted');
+  void cat.offsetWidth;
+  cat.classList.add('petted');
+  reactionTimer = setTimeout(() => {
+    cat.classList.remove('petted');
+    $('#pet-reaction').textContent = '';
+  }, 2100);
+});
+
 async function openView(view) {
   const titles = { home: '房间', chat: '聊天', memory: '记忆', plugins: '工具箱', settings: '设置', debug: '事件日志', tasks: '待确认任务', devices: '设备与同步' };
   if (!Object.hasOwn(titles, view)) return;
   if (view === 'debug' && !state.developer) return;
+  if (view !== 'home' && (desktopPet.enabled || desktopPetTransition)) await setDesktopPet(false);
   state.view = view;
+  const showHistory = view === 'chat' || view === 'debug';
   document.body.classList.toggle('room-open', view === 'home');
+  document.body.classList.toggle('history-open', showHistory);
+  $('.sidebar').hidden = !showHistory;
   document.querySelectorAll('.view').forEach((node) => { node.hidden = node.id !== `view-${view}`; });
   document.querySelectorAll('.nav-item').forEach((node) => {
     const active = node.dataset.view === view;
@@ -798,7 +846,7 @@ function setBusy(busy) {
   $('#stop').hidden = !busy;
   $('#room-stop-reply').hidden = !busy;
   $('#prompt').disabled = busy;
-  $('#new-chat').disabled = busy;
+  $('#new-chat').disabled = busy || state.creatingSession;
   $('#mode-toggle').disabled = busy;
   renderMouseControl();
   document.querySelectorAll('.copy-message').forEach((node) => { node.disabled = busy; });
@@ -914,10 +962,12 @@ async function toggleMouseControl() {
 }
 async function refreshStatus() {
   const mouseVersion = state.mouseVersion;
+  const petVersion = desktopPetVersion;
   state.status = await json(`/api/status${state.session ? `?session_id=${encodeURIComponent(state.session)}` : ''}`);
   const status = state.status;
   if (mouseVersion === state.mouseVersion && !state.mouseChanging) acceptMouseControl(status.mouse_control);
   else status.mouse_control = state.mouseControl;
+  if (petVersion === desktopPetVersion && !desktopPetTransition) renderDesktopPet(status.runtime.desktop_pet);
   $('#import-update').disabled = !status.runtime.update_supported || updateBusy || state.busy;
   const source = state.provider === 'auto' ? status.model.provider : state.provider;
   const ready = source === 'codex' ? status.model.codex_chat_available : status.model.api_configured;
@@ -998,11 +1048,21 @@ async function ensureSession() {
   return state.session;
 }
 async function newChat() {
-  if (state.busy) return;
-  await stopSpeech(true);
-  state.session = (await post('/api/sessions')).id;
-  debug.reset();
-  resetChat(); setMode('chat'); await openView('chat'); await refreshSessions(); await refreshStatus(); $('#prompt').focus();
+  if (state.busy || state.creatingSession) return;
+  state.creatingSession = true;
+  $('#send').disabled = true;
+  $('#new-chat').disabled = true;
+  try {
+    if (desktopPet.enabled || desktopPetTransition) await setDesktopPet(false);
+    await stopSpeech(true);
+    state.session = (await post('/api/sessions')).id;
+    debug.reset();
+    resetChat(); setMode('chat'); await openView('chat'); await refreshSessions(); await refreshStatus(); $('#prompt').focus();
+  } finally {
+    state.creatingSession = false;
+    $('#send').disabled = false;
+    $('#new-chat').disabled = state.busy;
+  }
 }
 
 async function consumeStream(path, body, target, started = performance.now()) {
@@ -1058,7 +1118,7 @@ async function consumeStream(path, body, target, started = performance.now()) {
 }
 async function sendMessage(event) {
   const started = performance.now();
-  event.preventDefault(); if (state.busy || state.mouseChanging) return;
+  event.preventDefault(); if (state.busy || state.creatingSession || state.mouseChanging) return;
   const prompt = $('#prompt').value.trim(); if (!prompt) return;
   stopTypingHint();
   const session = await ensureSession();
@@ -1161,9 +1221,9 @@ async function renderMemories() {
 }
 function renderPlugins() {
   $('#plugin-list').replaceChildren();
-  const icons = { codex_task: ['⌘', 'lavender'], desktop_mouse: ['↖', 'mint'], desktop_click: ['↖', 'mint'], remember: ['▦', 'yellow'] };
+  const icons = { codex_task: ['⌘', 'lavender'], desktop_mouse: ['↖', ''], desktop_click: ['↖', ''], remember: ['▦', 'yellow'] };
   state.status.plugins.forEach((plugin) => {
-    const card = el('article', 'plugin-card'); const [symbol, color] = icons[plugin.name] || ['◇', 'mint'];
+    const card = el('article', 'plugin-card'); const [symbol, color] = icons[plugin.name] || ['◇', ''];
     card.append(el('span', `suggestion-icon ${color}`, symbol), el('h2', '', plugin.title), el('p', '', plugin.description));
     card.insertBefore(el('div', 'plugin-id developer-only', plugin.name), card.querySelector('p'));
     const schema = el('details', 'schema-details developer-only');
@@ -1202,7 +1262,7 @@ function historyStamp(messages) { return `${messages.length}:${messages.at(-1)?.
 async function renderTasks() {
   const tasks = await json('/api/actions');
   $('#room-task-count').hidden = !tasks.length;
-  $('#room-task-count').textContent = `${tasks.length} 项待确认`;
+  $('#room-task-count').textContent = String(tasks.length);
   if (state.view !== 'tasks') return;
   $('#pending-tasks').replaceChildren();
   if (!tasks.length) $('#pending-tasks').append(el('p', 'empty-state', '暂时没有待确认任务。手机提交的 Codex 请求会出现在这里。'));
@@ -1236,7 +1296,7 @@ async function renderDevices() {
   });
 }
 async function syncViews() {
-  if (!state.token || state.busy || state.syncing || document.hidden) return;
+  if (!state.token || state.busy || state.creatingSession || state.syncing || document.hidden) return;
   state.syncing = true;
   const observedSession = state.session;
   try {

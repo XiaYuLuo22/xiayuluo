@@ -132,8 +132,12 @@ def test_room_opens_without_chat_composer_and_returns_to_the_same_conversation(r
     playwright_api.expect(page.locator('#chat-form')).to_be_hidden()
     playwright_api.expect(page.locator('#session-list')).to_be_hidden()
     playwright_api.expect(page.locator('[data-view="home"]')).to_have_attribute('aria-current', 'page')
-    artwork = page.get_by_role('img', name='雨夜窗边戴小鱼吊牌的黑猫')
-    playwright_api.expect(artwork).to_have_js_property('naturalWidth', 1536)
+    artwork = page.locator('#pet-cat img')
+    playwright_api.expect(artwork).to_have_js_property('naturalWidth', 600)
+    playwright_api.expect(artwork).to_have_attribute('alt', 'Q 版奶白色小猫')
+    playwright_api.expect(page.locator('#desktop-pet-toggle')).to_be_hidden()
+    page.get_by_role('button', name='摸摸夏鱼洛').press('Enter')
+    playwright_api.expect(page.locator('#pet-reaction')).to_have_text('喵！')
     assert not app.state.model_requests
     page.set_viewport_size({'width': 390, 'height': 844})
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
@@ -147,6 +151,37 @@ def test_room_opens_without_chat_composer_and_returns_to_the_same_conversation(r
     page.locator('[data-view="chat"]').click()
     playwright_api.expect(page.locator('#prompt')).to_have_value('留在这次会话里的草稿')
     assert len(app.state.memory.sessions()) == 1
+
+
+def test_desktop_pet_shortcuts_restore_room_and_keep_chat_draft(room_page, browser_app):
+    page = room_page
+    _, app = browser_app
+    changes = []
+
+    async def resize(enabled):
+        changes.append(enabled)
+
+    app.state.presentation = 'desktop'
+    app.state.native_window_open = True
+    app.state.set_desktop_pet = resize
+    page.reload()
+    page.locator('#room-chat').click()
+    page.locator('#prompt').fill('桌宠里的原草稿')
+    page.locator('#brand-home').click()
+    switch = page.locator('#desktop-pet-toggle')
+    switch.click()
+    playwright_api.expect(switch).to_have_text('回到房间')
+    page.set_viewport_size({'width': 365, 'height': 420})
+    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+    playwright_api.expect(page.locator('.topbar')).to_be_hidden()
+    playwright_api.expect(page.locator('#room-voice-action')).to_be_visible()
+    page.get_by_role('button', name='摸摸夏鱼洛').click()
+    playwright_api.expect(page.locator('#pet-reaction')).to_have_text('喵！')
+    page.locator('#room-chat').click()
+    playwright_api.expect(page.locator('#prompt')).to_have_value('桌宠里的原草稿')
+    playwright_api.expect(page.locator('.topbar')).to_be_visible()
+    assert changes == [True, False]
+    assert not app.state.model_requests
 
 
 def test_room_voice_uses_confirmed_microphone_state_and_existing_permission_prompt(room_page):
@@ -751,8 +786,22 @@ def test_browser_history_search_and_reply_copy(page):
     page.locator('.copy-message').last.click()
     playwright_api.expect(page.locator('#toast')).to_contain_text('回复已复制')
     assert page.evaluate('navigator.clipboard.readText()') == '你好，这是流式回复。'
-    page.locator('#new-chat').click()
+    pending = []
+
+    def hold_new_session(route):
+        if route.request.method == 'POST':
+            pending.append(route)
+        else:
+            route.continue_()
+
+    page.route('**/api/sessions', hold_new_session)
+    with page.expect_request(lambda request: request.url.endswith('/api/sessions') and request.method == 'POST'):
+        page.locator('#new-chat').click()
+    playwright_api.expect(page.locator('#send')).to_be_disabled()
     page.locator('#prompt').fill('第二段关于代码的聊天')
+    page.locator('#prompt').press('Enter')
+    playwright_api.expect(page.locator('#prompt')).to_have_value('第二段关于代码的聊天')
+    pending[0].continue_()
     page.locator('#send').click()
     playwright_api.expect(page.locator('.message.assistant .message-body').last).to_have_text('你好，这是流式回复。')
     playwright_api.expect(page.locator('#stop')).to_be_hidden()

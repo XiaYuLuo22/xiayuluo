@@ -7,9 +7,11 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from fastapi.testclient import TestClient
 
 from assistant.config import Settings
 from assistant.desktop_app import LocalService, configuration_directory, prepare_settings, run_window
+from assistant.server import create_app
 
 
 def test_source_app_preserves_existing_config_and_resolves_data(monkeypatch, tmp_path):
@@ -87,6 +89,45 @@ def test_two_app_instances_have_distinct_owned_ports(tmp_path):
         assert httpx.get(second.url + '/', trust_env=False).status_code == 200
     finally:
         first.stop(); second.stop()
+
+
+def test_desktop_pet_changes_only_the_ready_native_window(tmp_path):
+    app = create_app(Settings(data_dir=str(tmp_path)))
+    requests = []
+
+    async def resize(enabled):
+        requests.append(enabled)
+        if len(requests) == 2:
+            raise OSError('controlled window error')
+
+    app.state.set_desktop_pet = resize
+    path = '/api/window/desktop-pet'
+    with TestClient(app, base_url='http://localhost') as client:
+        bootstrap = client.get('/api/bootstrap').json()
+        assert bootstrap['status']['runtime']['desktop_pet'] == {'available': False, 'enabled': False}
+        assert client.post(path, json={'enabled': True}).status_code == 403
+        client.headers['X-Assistant-Token'] = bootstrap['token']
+        assert client.post(path, json={'enabled': True}).status_code == 409
+        app.state.presentation = 'desktop'
+        assert client.post(path, json={'enabled': True}).status_code == 409
+        app.state.native_window_open = True
+        assert client.post(path, json={'enabled': True}, headers={'Origin': 'https://outside.invalid'}).status_code == 403
+        assert client.post(path, json={'enabled': True}, headers={'X-Xiayuluo-Voice-Device': 'phone:test'}).status_code == 403
+        assert client.post(path, json={'enabled': 'true'}).status_code == 422
+        assert client.post(path, json={'enabled': True, 'width': 1}).status_code == 422
+        assert requests == []
+        for _ in range(2):
+            response = client.post(path, json={'enabled': True})
+            assert response.status_code == 200
+            assert response.json() == {'available': True, 'enabled': True}
+        assert requests == [True]
+        assert client.post(path, json={'enabled': False}).status_code == 409
+        assert client.get('/api/status').json()['runtime']['desktop_pet']['enabled'] is True
+        app.state.updating = True
+        assert client.post(path, json={'enabled': False}).status_code == 409
+        app.state.updating = False
+        assert client.post(path, json={'enabled': False}).json() == {'available': True, 'enabled': False}
+        assert requests == [True, False, False]
 
 
 def test_mobile_mode_uses_configured_loopback_port(tmp_path):

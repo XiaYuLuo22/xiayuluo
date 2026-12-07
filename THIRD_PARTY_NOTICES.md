@@ -13,6 +13,17 @@
 
 Python 依赖通过 `pyproject.toml` 和 `requirements.lock` 管理，包括 FastAPI、Uvicorn、HTTPX、python-dotenv，以及可选 PyAutoGUI、Pillow、pytest、Playwright；这些依赖通过发行包安装，没有复制它们的仓库。测试与运行需要的环境依赖保留在 `.venv` 中。
 
+## 桌宠模型
+
+Windows 桌宠使用 N1coleta 的 Silly-cat，采用 CC0 1.0 Universal 授权。固定模型提交为 `0f5f43a444d88ca344fa53b7166562345b909dfa`，原始 `sillycat(1).blend` 的 SHA-256 为 `e742efc374418d348ad502e40014be8da02b71f343416af314abd4aa62c6b4d9`。[Blender 源文件与授权](https://github.com/N1coleta/Silly-cat/tree/0f5f43a444d88ca344fa53b7166562345b909dfa)
+
+夏鱼洛调整了奶白色材质、眼睛、腮红和灯光，并使用 Blender 4.3.2 渲染透明素材。Windows 包内含 `assistant/static/xiayuluo-kitten.webp` 与原始 CC0 授权全文。桌宠气泡和动作由本地界面处理。重新渲染时，使用锁定的 Blender 源文件运行以下命令。
+
+```bash
+blender -b --factory-startup --disable-autoexec 'sillycat(1).blend' --python-exit-code 1 --python tools/render_desktop_pet.py -- cat.png
+magick cat.png -strip -quality 90 assistant/static/xiayuluo-kitten.webp
+```
+
 ## 本地视觉与主动决策组件
 
 可选 `control` 依赖组由官方 PyPI 发行包安装，Windows 源码启动器、安装包构建包含此组；Linux开发可显式安装 `.[control]`。导入/安装不启动截图或鼠标，功能仍需在原生 App 明确开启。没有下载预训练权重、训练私人数据或新增云服务。
