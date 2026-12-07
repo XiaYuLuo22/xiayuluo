@@ -247,7 +247,10 @@ def desktop_pet_controller(window):
         def theme_changed(*_):
             def refresh_backdrop():
                 if room_placement is not None:
-                    set_pet_backdrop(form, True, window.shadow)
+                    try:
+                        set_pet_backdrop(form, True, window.shadow)
+                    except OSError:
+                        logging.getLogger(__name__).warning('Could not refresh the desktop pet backdrop', exc_info=True)
 
             if room_placement is not None:
                 with suppress(Exception):

@@ -1586,6 +1586,8 @@ def test_browser_startup_greeting_retries_pending_without_creating_history_or_do
     page = room_page
     _, app = browser_app
     calls, speech_calls = [], []
+    enabled = True
+    proactive_changes = []
 
     def greeting(route):
         calls.append(route.request.method)
@@ -1593,15 +1595,23 @@ def test_browser_startup_greeting_retries_pending_without_creating_history_or_do
             return route.fulfill(json={'greeting': None, 'pending': True})
         route.fulfill(json={'greeting': {'id': 'startup', 'message': '你好，我是夏鱼洛。今天想聊什么？'}, 'pending': False})
 
+    def proactive(route):
+        nonlocal enabled
+        if route.request.method == 'POST':
+            enabled = route.request.post_data_json['enabled']
+            proactive_changes.append(enabled)
+        route.fulfill(json={'available': True, 'enabled': enabled, 'generation': 1 if enabled else 2, 'cursor': 0})
+
     page.route('**/api/greeting', greeting)
     page.route('**/api/speech/speak', lambda route: (speech_calls.append(route.request.post_data_json), route.fulfill(json={})))
+    page.route('**/api/proactive', proactive)
     page.reload()
     playwright_api.expect(page.locator('#room-notice-slot .startup-greeting')).to_contain_text('你好，我是夏鱼洛', timeout=6000)
     page.evaluate('async () => { await claimGreeting(); await claimGreeting(); }')
     assert calls == ['POST', 'POST'] and not speech_calls
     assert not app.state.memory.sessions() and page.locator('#messages .message').count() == 0
     # Disabling the observer must not erase an unrelated once-per-start greeting.
-    page.evaluate("async () => { proactiveKnown=true; proactiveState={available:true,enabled:true,generation:1,cursor:0}; renderProactive(); }")
-    page.route('**/api/proactive', lambda route: route.fulfill(json={'available': True, 'enabled': False, 'generation': 2, 'cursor': 0}))
     page.locator('#room-stop-proactive').click()
+    playwright_api.expect(page.locator('#room-proactive-status')).to_have_text('已关闭')
     playwright_api.expect(page.locator('.startup-greeting')).to_have_count(1)
+    assert proactive_changes == [False]

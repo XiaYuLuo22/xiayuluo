@@ -371,7 +371,7 @@
   transition: opacity .15s ease, transform .15s ease;
 }
 .desktop-pet .room-stage:is(:hover, :has(:focus-visible)) :is(.room-shortcuts button, .pet-toggle),
-.desktop-pet .room-stage:not([data-voice='off']) #room-voice-action {
+.desktop-pet .room-stage[data-voice]:not([data-voice='off']) #room-voice-action {
   opacity: 1;
   pointer-events: auto;
 }
@@ -381,7 +381,7 @@
 .desktop-pet .room-shortcuts [data-open='tasks'] { --bubble-x: 82%; --bubble-y: 71%; }
 .desktop-pet #room-chat { --bubble-x: 88%; --bubble-y: 50%; }
 .desktop-pet #desktop-pet-toggle { --bubble-x: 83%; --bubble-y: 28%; }
-.desktop-pet .room-stage:not([data-voice='off']) #room-voice-action {
+.desktop-pet .room-stage[data-voice]:not([data-voice='off']) #room-voice-action {
   color: #633667;
   border-color: #ae7bb4;
   background: #f4e9f7;
