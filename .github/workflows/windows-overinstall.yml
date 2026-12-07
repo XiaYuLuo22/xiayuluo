@@ -23,6 +23,10 @@ on:
         description: Windows Actions run containing the verified test installer
         required: true
         type: string
+      upload_installer:
+        description: Offer the verified candidate as a direct EXE download
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -55,6 +59,7 @@ jobs:
           name: Xiayuluo-Windows-test
           path: ${{ runner.temp }}/candidate
       - name: Install then overinstall with an isolated test profile
+        id: verify
         shell: pwsh
         run: |
           $previous = Join-Path $env:RUNNER_TEMP 'baseline/Xiayuluo-Setup.exe'
@@ -74,8 +79,34 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'The Windows overinstall check failed.' }
           $result | Set-Content -Encoding utf8 'windows-overinstall.json'
           Write-Output "::notice title=Windows overinstall::$result"
+          $commandReportPath = Join-Path $env:RUNNER_TEMP 'candidate/windows-command-verification.json'
+          if (Test-Path $commandReportPath) {
+            $commandReport = Get-Content -Raw $commandReportPath | ConvertFrom-Json
+            Write-Output "::notice title=Windows command regression::$($commandReport | ConvertTo-Json -Depth 6 -Compress)"
+          }
+          $testReportPath = Join-Path $env:RUNNER_TEMP 'candidate/windows-tests.xml'
+          if (Test-Path $testReportPath) {
+            [xml]$testReport = Get-Content -Raw $testReportPath
+            $suite = $testReport.testsuites.testsuite
+            Write-Output "::notice title=Windows main test suite::tests=$($suite.tests), skipped=$($suite.skipped), failures=$($suite.failures), errors=$($suite.errors)"
+          }
+          if ('${{ inputs.upload_installer }}' -eq 'true') {
+            $version = $metadata.version
+            if ($metadata.channel -ne 'test' -or $version -notmatch '^\d+\.\d+\.\d+$') {
+              throw 'The direct EXE must come from a verified test build.'
+            }
+            $installer = Join-Path $env:RUNNER_TEMP "Xiayuluo-$version-Windows-Test-Setup.exe"
+            Copy-Item $candidate $installer
+            "installer=$installer" >> $env:GITHUB_OUTPUT
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: Xiayuluo-Windows-overinstall
           path: windows-overinstall.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ inputs.upload_installer }}
+        with:
+          path: ${{ steps.verify.outputs.installer }}
+          archive: false
           if-no-files-found: error
