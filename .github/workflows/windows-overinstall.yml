@@ -2,7 +2,7 @@ name: Verify Windows test package overinstall
 
 on:
   push:
-    branches: ['codex/xiayuluo-overinstall-0.1.20']
+    branches: ['codex/xiayuluo-overinstall-0.1.24']
   workflow_dispatch:
     inputs:
       baseline_run:
@@ -28,31 +28,35 @@ jobs:
     timeout-minutes: 12
     env:
       PYTHONUTF8: '1'
-      BASELINE_VERSION: ${{ inputs.baseline_version || '0.1.19' }}
+      BASELINE_VERSION: ${{ inputs.baseline_version || '0.1.23' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Install the verifier's HTTP client
+        run: python -m pip install -c requirements.lock httpx
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: ${{ inputs.baseline_run || '42049198413' }}
-          name: Xiayuluo-Windows
+          run-id: ${{ inputs.baseline_run || '47722656241' }}
+          name: Xiayuluo-Windows-test
           path: ${{ runner.temp }}/baseline
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: ${{ inputs.candidate_run || '46444355225' }}
+          run-id: ${{ inputs.candidate_run || '47736341030' }}
           name: Xiayuluo-Windows-test
           path: ${{ runner.temp }}/candidate
       - name: Install then overinstall with an isolated test profile
         shell: pwsh
         run: |
-          python -m pip install -c requirements.lock -e .
-          if ($LASTEXITCODE -ne 0) { throw 'Cannot prepare the overinstall check.' }
           $previous = Join-Path $env:RUNNER_TEMP 'baseline/Xiayuluo-Setup.exe'
           $candidate = Join-Path $env:RUNNER_TEMP 'candidate/Xiayuluo-Setup.exe'
+          $baselineMetadata = Get-Content -Raw (Join-Path $env:RUNNER_TEMP 'baseline/windows-test-verification.json') | ConvertFrom-Json
+          if ((Get-FileHash -Algorithm SHA256 $previous).Hash.ToLowerInvariant() -ne $baselineMetadata.installer_sha256) {
+            throw 'The baseline installer does not match the verified artifact.'
+          }
           $metadata = Get-Content -Raw (Join-Path $env:RUNNER_TEMP 'candidate/windows-test-verification.json') | ConvertFrom-Json
           if ((Get-FileHash -Algorithm SHA256 $candidate).Hash.ToLowerInvariant() -ne $metadata.installer_sha256) {
             throw 'The candidate installer does not match the verified artifact.'
