@@ -25,5 +25,37 @@
         {"source": "package/LICENSE-MPL", "target": "dompurify.LICENSE-MPL", "sha256": "fab3dd6bdab226f1c08630b1dd917e11fcb4ec5e1e020e2c16f83a0a13863e85"}
       ]
     }
+  ],
+  "local_assets": [
+    {
+      "path": "assistant/static/pet/pose.wasm",
+      "source": "tools/pet-runtime/Cargo.lock",
+      "sha256": "e5ba025f4278ad1f1859b278871a4b59c15fcb26352ede08dfd8280566704df7"
+    },
+    {
+      "path": "assistant/static/pet/wanko-texture.png",
+      "source": "https://github.com/Live2D/CubismWebSamples/blob/5-r.5/Samples/Resources/Wanko/Wanko.1024/texture_00.png",
+      "sha256": "ac8b02a0f259dcf03ca46960baaea3d340298cd8c606ea3a1b3d95a77a94ea3b"
+    },
+    {
+      "path": "assistant/static/pet/wanko.webp",
+      "source": "Neutral frame of the bundled Wanko model",
+      "sha256": "bf2ceb54f74d609cbebd419f4205fdfadb363f22552ed37e0f89b4d1dfc37496"
+    },
+    {
+      "path": "assistant/static/pet/WANKO-LICENSE.txt",
+      "source": "https://www.live2d.com/eula/live2d-sample-model-terms_en.html",
+      "sha256": "381960b833271c715f33510ed27a8f5947d47d531833552b0ae3ae0b90d2f96d"
+    },
+    {
+      "path": "assistant/static/pet/RUNTIME-LICENSES.txt",
+      "source": "tools/pet-runtime/Cargo.lock",
+      "sha256": "6c53e5bf7c92f4e10f5fe642d66b3c2f9ea0d914e0e51736e56b4565d99dcd62"
+    },
+    {
+      "path": "tools/pet-runtime/Wanko.moc3",
+      "source": "https://github.com/Live2D/CubismWebSamples/blob/5-r.5/Samples/Resources/Wanko/Wanko.moc3",
+      "sha256": "ae474fc8f67aa7491ed39d76cfbeadf22bed1b40a7d57a7ed5fefe35107e83ad"
+    }
   ]
 }

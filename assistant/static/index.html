@@ -12,11 +12,12 @@
   <script src="/static/vendor/dompurify.js" defer></script>
   <script src="/static/debug.js" defer></script>
   <script src="/static/app.js" defer></script>
+  <script type="module" src="/static/pet/index.js"></script>
 </head>
 <body class="inspector-closed room-open">
   <div class="app-shell">
     <header class="topbar">
-      <a class="brand" id="brand-home" href="/" aria-label="夏鱼洛首页"><span class="brand-symbol"><img src="/static/xiayuluo-kitten.webp" width="28" height="28" alt=""></span><span>夏鱼洛</span></a>
+      <a class="brand" id="brand-home" href="/" aria-label="夏鱼洛首页"><span class="brand-symbol"><img src="/static/pet/wanko.webp" width="28" height="28" alt=""></span><span>夏鱼洛</span></a>
       <nav aria-label="主导航">
         <button class="nav-item active" data-view="home" aria-current="page">房间</button>
         <button class="nav-item" data-view="chat">聊天</button>
@@ -52,11 +53,12 @@
               <p class="room-presence" id="room-voice-status" role="status" data-state="idle">正在核实语音状态</p>
             </div>
             <div class="pet-figure">
-              <button id="pet-cat" type="button" aria-label="摸摸夏鱼洛">
-                <img src="/static/xiayuluo-kitten.webp" width="600" height="600" alt="Q 版奶白色小猫" fetchpriority="high">
+              <button id="pet-character" type="button" aria-label="摸摸糯米小狗">
+                <img src="/static/pet/wanko.webp" width="560" height="560" alt="手绘糯米小狗 Wanko" fetchpriority="high">
+                <canvas aria-hidden="true" hidden></canvas>
               </button>
               <span id="pet-reaction" role="status"></span>
-              <span class="pet-hint" aria-hidden="true">摸摸小猫</span>
+              <span class="pet-hint" aria-hidden="true">摸摸小狗</span>
             </div>
             <button id="desktop-pet-toggle" class="pet-toggle" type="button" hidden>
               <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M12 11h5v5h-5z"/></svg>
@@ -239,7 +241,7 @@
           </div>
           <details id="voice-help" class="settings-details"><summary>自动开麦、识别与隐私说明</summary><p>原生 Windows App 打开后自动尝试一次语音对话，不用先进入设置，也不用先叫名字。系统麦克风授权仍需本人允许；缺少依赖、离线模型或麦克风/聊天权限时不会假装已开启。停止后本次不自动重启，可手动开启，下次打开再尝试；.env 的 VOICE_AUTOSTART=false 可关闭自动开启。顶栏麦克风指示器可直接停止。浏览器、云端和 --serve 不自动监听。</p><p>开启后本地识别到的话会连同上下文和相关记忆发给 Codex；旁人或电视声音也可能被识别，请留意环境并随时停止。环境录音不保存/上传，但识别文字会进入语音会话。仅只读问答，停止即撤销，不使用付费 API。最小化可继续，退出、睡眠或麦克风被占用可能中断，不保证始终可用。“停止监听”或“结束对话”都会关闭麦克风；之后需要手动重新开启，不会叫名字重开。回答时暂停识别以防回声。监听期间主动提示仅显示文字。详见 VOICE.md。</p></details></div>
         <div class="settings-card"><h2>版本与更新</h2><p id="update-status" role="status" aria-live="polite">更新源：GitHub Releases。仅检查签名版本，点击更新才下载安装。</p><button id="install-update" class="primary-button" hidden>从 GitHub 下载并重启更新</button> <button id="download-update" class="primary-button">↓ GitHub 一键更新</button> <button id="check-update" class="secondary-button">检查 GitHub 更新</button><details id="update-details" class="settings-details"><summary>更新说明、版本记录与本地包</summary><pre id="update-notes" hidden></pre><button id="import-update" class="secondary-button" disabled>选择更新包并重启</button><p id="download-update-note">点击后自动从 XiaYuLuo22/xiayuluo 的 GitHub Releases 检查、下载并校验签名更新包，随后重启安装，不跳转网页，也不需要额外云服务器。默认自动模式无需再次应用确认；手动模式保留确认。安装位置、配置、聊天、四级记忆及独立训练目录保留，不自动降级。源码版不覆盖 checkout；仅推送源码或生成 Actions 测试包不会成为正式更新。GitHub 发布源未就绪、无权限或校验失败时保留当前版并提示原因，也可导入本地 .xyupdate 签名包。</p></details></div>
-        <details class="settings-card"><summary>桌宠素材</summary><p>奶白色小猫来自 N1coleta 的 Blender 模型，采用 CC0 1.0 授权。点击动作和反馈在本地播放。</p><p><a class="text-button" href="https://github.com/N1coleta/Silly-cat/tree/0f5f43a444d88ca344fa53b7166562345b909dfa" target="_blank" rel="noopener noreferrer">Silly-cat 模型源文件 ↗</a> · <a class="text-button" href="/static/xiayuluo-kitten.LICENSE.txt" target="_blank" rel="noopener">CC0 授权全文 ↗</a></p></details>
+        <details class="settings-card"><summary>桌宠素材</summary><p>糯米小狗 Wankoromochi 采用 Live2D 样例模型，由开源 Ayagami 在本地驱动。</p><p lang="en">This content uses sample data owned and copyrighted by Live2D Inc. The sample data are utilized in accordance with terms and conditions set by Live2D Inc. This content itself is created at the author’s sole discretion.</p><p><a class="text-button" href="https://github.com/Live2D/CubismWebSamples/tree/5-r.5/Samples/Resources/Wanko" target="_blank" rel="noopener noreferrer">Wanko 模型 ↗</a> · <a class="text-button" href="/static/pet/WANKO-LICENSE.txt" target="_blank" rel="noopener">样例使用条款 ↗</a></p></details>
         <details class="settings-card developer-only"><summary>当前运行元数据</summary><pre id="runtime-json"></pre></details>
         <details id="connection-config-details" class="settings-card"><summary>高级连接配置 · 本机 .env</summary><p>Codex 登录问答无需模型 API 密钥；使用 API 时才需在本机 .env 配置连接并重启。桌面原生菜单「夏鱼洛 → 打开配置目录」可找到此文件。模型密钥只写入本机，界面不会读取或展示它。</p><pre>CHAT_PROVIDER=auto
 OPENAI_API_KEY=

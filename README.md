@@ -4,7 +4,7 @@ Windows 优先的个人测试 App：独立窗口、日常对话、Codex 编程�
 
 ## 当前开发状态
 
-当前源码 **0.1.24 / Android versionCode 25**。Windows 启动进入白色房间，点击 Q 版奶白色小猫可触发本地互动。从房间可进入置顶桌宠模式，快捷使用语音、文字聊天、记忆和待确认任务。麦克风检测显示实际设备、输入电平和临时转写。日常对话默认使用官方 Codex 的 ChatGPT 登录。Windows 测试包见通过验证的 Actions 构建，正式签名更新见 GitHub Releases。桌宠素材采用 CC0 授权。[模型来源](THIRD_PARTY_NOTICES.md#桌宠模型)
+当前源码 **0.1.25 / Android versionCode 26**。Windows 启动进入白色房间。手绘糯米小狗 Wanko 会眨眼、跟随光标转头并对点击做出回应。从房间可进入置顶桌宠模式，快捷使用语音、文字聊天、记忆和待确认任务。麦克风检测显示实际设备、输入电平和临时转写。日常对话默认使用官方 Codex 的 ChatGPT 登录。Windows 测试包见通过验证的 Actions 构建，正式签名更新见 GitHub Releases。[模型来源与授权](THIRD_PARTY_NOTICES.md#桌宠模型)
 
 | 能力 | 当前范围 |
 | --- | --- |

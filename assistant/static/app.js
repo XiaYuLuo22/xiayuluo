@@ -795,22 +795,6 @@ async function setDesktopPet(enabled) {
 }
 $('#desktop-pet-toggle').addEventListener('click', guarded(() => setDesktopPet(!desktopPet.enabled)));
 
-let reactionTimer, nextReaction = 0;
-$('#pet-cat').addEventListener('click', () => {
-  const cat = $('#pet-cat');
-  const reactions = ['喵！', '呼噜……', '再摸一下？'];
-  clearTimeout(reactionTimer);
-  $('#pet-reaction').textContent = reactions[nextReaction];
-  nextReaction = (nextReaction + 1) % reactions.length;
-  cat.classList.remove('petted');
-  void cat.offsetWidth;
-  cat.classList.add('petted');
-  reactionTimer = setTimeout(() => {
-    cat.classList.remove('petted');
-    $('#pet-reaction').textContent = '';
-  }, 2100);
-});
-
 async function openView(view) {
   const titles = { home: '房间', chat: '聊天', memory: '记忆', plugins: '工具箱', settings: '设置', debug: '事件日志', tasks: '待确认任务', devices: '设备与同步' };
   if (!Object.hasOwn(titles, view)) return;

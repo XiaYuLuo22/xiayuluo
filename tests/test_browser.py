@@ -93,11 +93,12 @@ def browser_app(tmp_path):
 
 
 @contextmanager
-def browser_room(browser_app):
+def browser_room(browser_app, *, software_webgl=False):
     url, _ = browser_app
     with playwright_api.sync_playwright() as playwright:
         executable = os.getenv('ASSISTANT_BROWSER') or shutil.which('chromium') or shutil.which('google-chrome')
-        browser = playwright.chromium.launch(executable_path=executable, headless=True)
+        options = ['--enable-unsafe-swiftshader'] if software_webgl else []
+        browser = playwright.chromium.launch(executable_path=executable, headless=True, args=options)
         page = browser.new_page(viewport={'width': 1440, 'height': 960})
         errors = []
         page.on('pageerror', lambda error: errors.append(str(error)))
@@ -132,12 +133,12 @@ def test_room_opens_without_chat_composer_and_returns_to_the_same_conversation(r
     playwright_api.expect(page.locator('#chat-form')).to_be_hidden()
     playwright_api.expect(page.locator('#session-list')).to_be_hidden()
     playwright_api.expect(page.locator('[data-view="home"]')).to_have_attribute('aria-current', 'page')
-    artwork = page.locator('#pet-cat img')
-    playwright_api.expect(artwork).to_have_js_property('naturalWidth', 600)
-    playwright_api.expect(artwork).to_have_attribute('alt', 'Q 版奶白色小猫')
+    artwork = page.locator('#pet-character img')
+    playwright_api.expect(artwork).to_have_js_property('naturalWidth', 560)
+    playwright_api.expect(artwork).to_have_attribute('alt', '手绘糯米小狗 Wanko')
     playwright_api.expect(page.locator('#desktop-pet-toggle')).to_be_hidden()
-    page.get_by_role('button', name='摸摸夏鱼洛').press('Enter')
-    playwright_api.expect(page.locator('#pet-reaction')).to_have_text('喵！')
+    page.get_by_role('button', name='摸摸糯米小狗').press('Enter')
+    playwright_api.expect(page.locator('#pet-reaction')).to_have_text('汪！')
     assert not app.state.model_requests
     page.set_viewport_size({'width': 390, 'height': 844})
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
@@ -175,13 +176,49 @@ def test_desktop_pet_shortcuts_restore_room_and_keep_chat_draft(room_page, brows
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
     playwright_api.expect(page.locator('.topbar')).to_be_hidden()
     playwright_api.expect(page.locator('#room-voice-action')).to_be_visible()
-    page.get_by_role('button', name='摸摸夏鱼洛').click()
-    playwright_api.expect(page.locator('#pet-reaction')).to_have_text('喵！')
+    page.get_by_role('button', name='摸摸糯米小狗').click()
+    playwright_api.expect(page.locator('#pet-reaction')).to_have_text('汪！')
     page.locator('#room-chat').click()
     playwright_api.expect(page.locator('#prompt')).to_have_value('桌宠里的原草稿')
     playwright_api.expect(page.locator('.topbar')).to_be_visible()
     assert changes == [True, False]
     assert not app.state.model_requests
+
+
+def test_live2d_pet_draws_and_reacts_offline_with_no_chat_request(browser_app):
+    _, app = browser_app
+    with browser_room(browser_app, software_webgl=True) as page:
+        pet = page.locator('#pet-character')
+        playwright_api.expect(pet).to_have_attribute('data-animated', 'true')
+        playwright_api.expect(pet.locator('canvas')).to_be_visible()
+        page.evaluate('''() => {
+            const observed = document.querySelector('#pet-character').dataset;
+            const post = Worker.prototype.postMessage;
+            Worker.prototype.postMessage = function (pose, ...rest) {
+                if (pose[0] < -0.4) observed.testGaze = 'left';
+                if (pose[2] < 0.5) observed.testBlink = 'closed';
+                if (pose[4] > 0.3) observed.testDelight = 'active';
+                if (JSON.stringify(pose) === '[0,0,1,0.25,0,0]') observed.testMotion = 'reduced';
+                return post.call(this, pose, ...rest);
+            };
+        }''')
+        page.context.set_offline(True)
+        pet.hover(position={'x': 55, 'y': 170})
+        playwright_api.expect(pet).to_have_attribute('data-test-gaze', 'left')
+        pet.press('Enter')
+        playwright_api.expect(page.locator('#pet-reaction')).to_have_text('汪！')
+        playwright_api.expect(pet).to_have_attribute('data-test-delight', 'active')
+        playwright_api.expect(pet).to_have_attribute('data-test-blink', 'closed')
+        page.emulate_media(reduced_motion='reduce')
+        playwright_api.expect(pet).to_have_attribute('data-test-motion', 'reduced')
+        page.context.set_offline(False)
+        page.route('**/static/pet/pose.wasm', lambda route: route.abort())
+        page.reload()
+        playwright_api.expect(pet).to_have_attribute('data-animated', 'false')
+        playwright_api.expect(pet.locator('img')).to_be_visible()
+        pet.press('Enter')
+        playwright_api.expect(page.locator('#pet-reaction')).to_have_text('汪！')
+        assert not app.state.model_requests
 
 
 def test_room_voice_uses_confirmed_microphone_state_and_existing_permission_prompt(room_page):

@@ -25,6 +25,8 @@ jobs:
           python-version: '3.12'
       - name: Install pinned app dependencies
         run: python -m pip install -c requirements.lock -e ".[app,desktop,control,voice,build,test]"
+      - name: Verify pinned frontend assets
+        run: python tools/vendor_frontend.py --check
       - name: Validate backend and desktop lifecycle
         run: python -m pytest -q --junitxml=windows-tests.xml tests/test_memory.py tests/test_api.py tests/test_config.py tests/test_tools.py tests/test_mouse.py tests/test_mouse_api.py tests/test_proactive.py tests/test_proactive_api.py tests/test_single_instance.py tests/test_desktop_app.py tests/test_bootstrap_windows.py tests/test_mobile.py tests/test_updates.py tests/test_offline_updates.py tests/test_update_ownership.py tests/test_training_storage.py tests/test_training_backup.py tests/test_training_api.py tests/test_training_updates.py tests/test_training_data_cli.py tests/test_packaged_smoke.py tests/test_codex_chat.py tests/test_voice.py tests/test_voice_audio.py tests/test_speech.py tests/test_speech_api.py tests/test_voice_consent.py tests/test_automation.py tests/test_ci_reports.py
       - name: Report exact Windows test failures
@@ -53,9 +55,13 @@ jobs:
           $version = python -c 'from assistant import __version__; print(__version__)'
           $smoke = python -c 'import json, sys; from tools.smoke_windows_app import smoke; print(json.dumps(smoke([sys.argv[1]], sys.argv[2])))' $app $version
           if ($LASTEXITCODE -ne 0) { throw 'Installed executable failed its startup check.' }
-          $kittenHash = ($smoke | ConvertFrom-Json).room_kitten_sha256
-          $sourceKittenHash = (Get-FileHash -Algorithm SHA256 'assistant/static/xiayuluo-kitten.webp').Hash.ToLowerInvariant()
-          if ($kittenHash -ne $sourceKittenHash) { throw 'Installed kitten artwork does not match the build source.' }
+          $petAssets = ($smoke | ConvertFrom-Json -AsHashtable).desktop_pet_assets_sha256
+          $petFiles = @('index.js', 'pose-worker.js', 'renderer.js', 'pose.wasm', 'wanko-texture.png', 'wanko.webp', 'WANKO-LICENSE.txt', 'RUNTIME-LICENSES.txt')
+          if ($null -eq $petAssets -or $petAssets.Count -ne $petFiles.Count) { throw 'Installed desktop pet assets are incomplete.' }
+          foreach ($name in $petFiles) {
+            $sourceHash = (Get-FileHash -Algorithm SHA256 "assistant/static/pet/$name").Hash.ToLowerInvariant()
+            if ($petAssets[$name] -ne $sourceHash) { throw "Installed desktop pet asset did not match the source: $name" }
+          }
           $nativePet = python -m tools.smoke_windows_pet $app $version
           if ($LASTEXITCODE -ne 0) { throw 'Installed desktop pet failed its native window check.' }
           $setupSignature = (Get-AuthenticodeSignature $installer).Status.ToString()
@@ -72,7 +78,7 @@ jobs:
             installer_authenticode = $setupSignature
             executable_authenticode = $appSignature
             installed_backend = 'passed'
-            room_kitten_sha256 = $kittenHash
+            desktop_pet_assets_sha256 = $petAssets
             native_pet = ($nativePet | ConvertFrom-Json -AsHashtable)
           }
           $verification | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 'dist/desktop/windows-test-verification.json'

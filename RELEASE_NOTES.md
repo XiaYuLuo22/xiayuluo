@@ -2,9 +2,14 @@
 
 以下记录源码功能，不代表每个版本均已发布安装包。正式在线发布暂缓；云服务未部署、没有真实私人训练成果，Windows/Android 真机覆盖升级仍待验收。当前说明以 [README.md](README.md) 和各功能文档为准。
 
+## 0.1.25 · 手绘糯米小狗
+
+- Windows 桌宠采用 Wanko 的 Live2D 模型，支持本地眨眼、转头和点击互动。系统减少动态效果设置会暂停动作。置顶窗口和四个快捷入口沿用房间的原有操作。[模型来源与授权](THIRD_PARTY_NOTICES.md#桌宠模型)
+- 版本 0.1.25 / Android versionCode 26。
+
 ## 0.1.24 · 小猫桌宠
 
-- Windows 房间改为白色系。采用 CC0 授权的 Silly-cat 模型制作奶白色小猫，互动动作与气泡在本地播放。语音、文字聊天、记忆和待确认任务在首页底部快捷区。[模型来源](THIRD_PARTY_NOTICES.md#桌宠模型)
+- Windows 房间改为白色系。采用 CC0 授权的 Silly-cat 模型制作奶白色小猫，互动动作与气泡在本地播放。语音、文字聊天、记忆和待确认任务在首页底部快捷区。[模型来源](https://github.com/N1coleta/Silly-cat/tree/0f5f43a444d88ca344fa53b7166562345b909dfa)
 - Windows 可把房间缩成置顶桌宠窗口，拖动标题栏移动。回到房间或打开其他页面会恢复原窗口，保留当前会话和草稿。
 - 版本 0.1.24 / Android versionCode 25。
 

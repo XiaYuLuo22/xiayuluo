@@ -35,7 +35,15 @@ def main():
     parser.add_argument("--check", action="store_true", help="Verify local files, without network access")
     parser.add_argument("--archives-dir", type=Path, help="Use already downloaded official tarballs instead of downloading")
     args = parser.parse_args()
-    packages = json.loads(LOCK.read_text(encoding="utf-8"))["packages"]
+    lock = json.loads(LOCK.read_text(encoding="utf-8"))
+    packages = lock["packages"]
+    for item in lock.get("local_assets", []):
+        path = ROOT / item["path"]
+        if not path.is_file() or path.is_symlink() or not path.resolve().is_relative_to(ROOT):
+            raise ValueError(f"Missing or invalid frontend asset: {item['path']}")
+        if not digest_matches(path.read_bytes(), item["sha256"]):
+            raise ValueError(f"Altered frontend asset: {item['path']}")
+        print(f"Verified {item['path']}")
     staged = []
     for package in packages:
         if args.check:
