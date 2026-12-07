@@ -214,9 +214,10 @@ def test_room_command_requires_mouse_grant_and_tracks_confirmation(room_page, br
     playwright_api.expect(page.locator('#view-home')).to_be_visible()
     playwright_api.expect(page.locator('#room-command-state')).to_have_text('待确认')
     assert calls == [('回到桌面', 'api')] and not app.state.desktop.driver.clicks
+    playwright_api.expect(page.locator('#command-send')).to_be_hidden()
+    page.locator('#messages').evaluate('(messages) => messages.replaceChildren()')
     page.locator('#room-command-history').click()
-    playwright_api.expect(page.locator('#prompt')).to_be_enabled()
-    page.get_by_role('button', name='查看并确认', exact=True).click()
+    playwright_api.expect(page.locator('#action-dialog')).to_be_visible()
     page.locator('#approve-action').click()
     playwright_api.expect(page.locator('#messages')).to_contain_text('Windows 已确认桌面在前台')
     page.locator('#brand-home').click()
