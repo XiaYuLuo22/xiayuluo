@@ -51,8 +51,11 @@ jobs:
           if ($process.ExitCode -ne 0) { throw "Test installer returned $($process.ExitCode)" }
           $app = Join-Path $target 'Xiayuluo.exe'
           $version = python -c 'from assistant import __version__; print(__version__)'
-          python -c 'import sys; from tools.smoke_windows_app import smoke; print(smoke([sys.argv[1]], sys.argv[2]))' $app $version
+          $smoke = python -c 'import json, sys; from tools.smoke_windows_app import smoke; print(json.dumps(smoke([sys.argv[1]], sys.argv[2])))' $app $version
           if ($LASTEXITCODE -ne 0) { throw 'Installed executable failed its startup check.' }
+          $artworkHash = ($smoke | ConvertFrom-Json).room_artwork_sha256
+          $sourceArtworkHash = (Get-FileHash -Algorithm SHA256 'assistant/static/xiayuluo-room.webp').Hash.ToLowerInvariant()
+          if ($artworkHash -ne $sourceArtworkHash) { throw 'Installed room artwork does not match the build source.' }
           $setupSignature = (Get-AuthenticodeSignature $installer).Status.ToString()
           $appSignature = (Get-AuthenticodeSignature $app).Status.ToString()
           $testSignatureStates = @('Valid', 'NotSigned')
@@ -67,6 +70,7 @@ jobs:
             installer_authenticode = $setupSignature
             executable_authenticode = $appSignature
             installed_backend = 'passed'
+            room_artwork_sha256 = $artworkHash
           }
           $verification | ConvertTo-Json | Set-Content -Encoding utf8 'dist/desktop/windows-test-verification.json'
           Write-Output "::notice title=Windows test verification::$($verification | ConvertTo-Json -Compress)"

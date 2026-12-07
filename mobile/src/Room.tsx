@@ -34,7 +34,7 @@ export function Room({ connection, voice, greeting, pendingTasks, replying, spea
   return <ScrollView contentContainerStyle={styles.room}>
     <View style={styles.stage}>
       <View style={styles.artFrame}>
-        <Image source={roomImage} accessible={false} style={styles.art} resizeMode="cover" />
+        <Image source={roomImage} accessible accessibilityLabel="雨夜窗边戴小鱼吊牌的黑猫" style={styles.art} resizeMode="cover" />
       </View>
       <View style={styles.stageCopy}>
         <View style={styles.presence} accessibilityLiveRegion="polite">

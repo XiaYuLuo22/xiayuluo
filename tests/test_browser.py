@@ -132,7 +132,8 @@ def test_room_opens_without_chat_composer_and_returns_to_the_same_conversation(r
     playwright_api.expect(page.locator('#chat-form')).to_be_hidden()
     playwright_api.expect(page.locator('#session-list')).to_be_hidden()
     playwright_api.expect(page.locator('[data-view="home"]')).to_have_attribute('aria-current', 'page')
-    page.wait_for_function("document.querySelector('.room-art').naturalWidth > 0")
+    artwork = page.get_by_role('img', name='雨夜窗边戴小鱼吊牌的黑猫')
+    playwright_api.expect(artwork).to_have_js_property('naturalWidth', 1536)
     assert not app.state.model_requests
     page.set_viewport_size({'width': 390, 'height': 844})
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')

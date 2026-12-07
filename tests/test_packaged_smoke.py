@@ -1,5 +1,6 @@
 import sys
 import builtins
+from hashlib import sha256
 from pathlib import Path
 import runpy
 
@@ -22,7 +23,9 @@ def test_actual_source_backend_smoke_isolated_from_user_settings_and_secrets(tmp
     monkeypatch.setenv("DESKTOP_ENABLED", "true")
     monkeypatch.setenv("VOICE_AUTOSTART", "true")
     result = smoke([sys.executable, "-m", "assistant"], __version__)
-    assert result == {"version": __version__, "voice_running": False, "api_configured": False}
+    artwork = Path(__file__).parents[1] / 'assistant/static/xiayuluo-room.webp'
+    assert result == {"version": __version__, "voice_running": False, "api_configured": False,
+                      "room_artwork_sha256": sha256(artwork.read_bytes()).hexdigest()}
     assert marker.read_text(encoding="utf-8") == "original data"
     assert list(protected.iterdir()) == [marker]
 

@@ -45,7 +45,7 @@
 .room-art {
   z-index: -2;
   object-fit: cover;
-  object-position: 67% 42%;
+  object-position: 67% top;
 }
 
 .room-stage::after {

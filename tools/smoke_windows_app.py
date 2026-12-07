@@ -1,4 +1,5 @@
 """Start the actual packaged backend in isolated storage, without chat or devices."""
+from hashlib import sha256
 import os
 from pathlib import Path
 import socket
@@ -63,10 +64,12 @@ def smoke(command, expected_version, *, timeout=30, data_dir=None, training_dir=
                     runtime = status.get("runtime", {})
                     if "夏鱼洛" not in root.text or runtime.get("version") != expected_version:
                         raise RuntimeError("Packaged backend resources or version do not match the build.")
+                    result = {"version": expected_version, "voice_running": False, "api_configured": False}
                     if 'xiayuluo-room.webp' in root.text:
                         artwork = client.get(base + '/static/xiayuluo-room.webp').raise_for_status().content
                         if artwork[:4] != b'RIFF' or artwork[8:12] != b'WEBP':
                             raise RuntimeError('Packaged room artwork is missing or invalid.')
+                        result['room_artwork_sha256'] = sha256(artwork).hexdigest()
                     if (runtime.get("presentation") != "service" or status.get("mobile", {}).get("enabled") is not False
                             or status.get("desktop", {}).get("available") is not False
                             or status.get("model", {}).get("api_configured") is not False
@@ -84,7 +87,7 @@ def smoke(command, expected_version, *, timeout=30, data_dir=None, training_dir=
                         raise RuntimeError("Packaged backend stopped during readiness checks.")
                     if check is not None:
                         check(client, base, headers)
-                    return {"version": expected_version, "voice_running": False, "api_configured": False}
+                    return result
             raise RuntimeError("Packaged backend did not become ready within the smoke timeout.")
         finally:
             # Popen owns this exact child. Never kill another app by name or port.
