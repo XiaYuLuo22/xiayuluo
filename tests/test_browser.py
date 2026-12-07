@@ -283,7 +283,8 @@ def test_live2d_pet_draws_and_reacts_offline_with_no_chat_request(browser_app):
                 if (Math.abs(value('ParamBodyAngleZ')) > 7) observed.testSway = 'active';
                 if (value('ParamWandInk') > 0.5) observed.testMagic = 'active';
                 if (value('ParamA') > 0.06 && value('ParamEyeLSmile') === 0) observed.testMouth = 'speaking';
-                if (value('ParamAngleX') === 0 && value('ParamEyeLOpen') === 1 && value('ParamBreath') === 0.25) {
+                if (value('ParamAngleX') === 0 && value('ParamEyeLOpen') === 1 && value('ParamBreath') === 0.25
+                    && value('ParamWandInk') === 0) {
                     observed.testMotion = 'reduced';
                 }
                 return update.call(this);
@@ -312,6 +313,9 @@ def test_live2d_pet_draws_and_reacts_offline_with_no_chat_request(browser_app):
         playwright_api.expect(pet).to_have_attribute('data-test-magic', 'active')
         page.emulate_media(reduced_motion='reduce')
         playwright_api.expect(pet).to_have_attribute('data-test-motion', 'reduced')
+        playwright_api.expect(page.locator('#pet-hint')).to_have_text('点击打招呼')
+        page.emulate_media(reduced_motion='no-preference')
+        playwright_api.expect(page.locator('#pet-hint')).to_have_text('点击换个动作')
         page.context.set_offline(False)
         page.route('**/static/pet/mao/Mao.moc3', lambda route: route.abort())
         page.reload()

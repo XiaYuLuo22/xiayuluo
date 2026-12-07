@@ -71,16 +71,24 @@ function animate() {
   const mouth = speaking ? 0.08 + 0.18 * Math.abs(Math.sin(life * 13) * Math.cos(life * 8)) : 0;
   const delta = elapsed / 1000;
   try {
-    if (!reducedMotion.matches) {
+    if (reducedMotion.matches) {
+      idleSeconds = 0;
+      renderer.stopMotion();
+      renderer.draw(0, 0, 1, 0.25, 0, 0, 0);
+      hint.textContent = '点击打招呼';
+      clearInterval(interval);
+      // Some WebViews apply the preference before notifying the media query listener.
+      interval = setInterval(() => {
+        if (!reducedMotion.matches) updateActivity();
+      }, 250);
+    } else {
       idleSeconds = speaking || renderer.motionPlaying ? 0 : idleSeconds + delta;
       if (idleSeconds >= 8) {
         renderer.playMotion(idleMotion);
         idleSeconds = 0;
       }
+      renderer.draw(gaze.x, gaze.y, eyes, breath, delight, hair, mouth, delta);
     }
-    renderer.draw(...(reducedMotion.matches
-      ? [0, 0, 1, 0.25, 0, 0, 0]
-      : [gaze.x, gaze.y, eyes, breath, delight, hair, mouth, delta]));
     canvas.hidden = false;
     pet.dataset.animated = 'true';
   } catch {
@@ -91,12 +99,12 @@ function animate() {
 function updateActivity() {
   clearInterval(interval);
   if (!renderer) return;
-  hint.textContent = reducedMotion.matches ? '点击打招呼' : '点击换个动作';
-  if (!visible || document.hidden || reducedMotion.matches) {
+  if (!visible || document.hidden) {
     idleSeconds = 0;
     renderer.stopMotion();
+    return;
   }
-  if (!visible || document.hidden) return;
+  hint.textContent = reducedMotion.matches ? '点击打招呼' : '点击换个动作';
   lastFrame = performance.now();
   animate();
   if (renderer && !reducedMotion.matches) interval = setInterval(animate, 1000 / 30);
