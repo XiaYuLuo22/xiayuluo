@@ -214,13 +214,17 @@ def test_desktop_pet_shortcuts_restore_room_and_keep_chat_draft(room_page, brows
     playwright_api.expect(page.locator('.topbar')).to_be_visible()
     page.keyboard.press('Escape')
     playwright_api.expect(page.locator('#command-dialog')).to_be_hidden()
-    switch.click()
+    page.keyboard.press('F8')
+    playwright_api.expect(switch).to_have_text('回到房间')
+    page.keyboard.press('Escape')
+    playwright_api.expect(switch).to_have_text('桌宠模式')
+    page.keyboard.press('F8')
     playwright_api.expect(switch).to_have_text('回到房间')
     pet.hover()
     page.locator('#room-chat').click()
     playwright_api.expect(page.locator('#prompt')).to_have_value('桌宠里的原草稿')
     playwright_api.expect(page.locator('.topbar')).to_be_visible()
-    assert changes == [True, False, True, False]
+    assert changes == [True, False, True, False, True, False]
     assert not app.state.model_requests
 
 

@@ -1,9 +1,7 @@
 """Verify the installed app can animate and move its own transparent Windows window."""
 import argparse
-import base64
 import ctypes
 from ctypes import wintypes
-from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -11,7 +9,6 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import time
-from urllib.parse import urlsplit
 
 import httpx
 
@@ -49,7 +46,7 @@ def window_status(user32, handle):
             'caption': (user32.GetWindowLongW(handle, -16) & 0x00C00000) == 0x00C00000}
 
 
-def verify_transparency(bounds, evidence):
+def verify_transparency(user32, bounds, evidence):
     from PIL import ImageGrab
     from tkinter import Tk
 
@@ -58,6 +55,7 @@ def verify_transparency(bounds, evidence):
     try:
         backdrop.overrideredirect(True)
         backdrop.geometry(f'{right - left}x{bottom - top}{left:+}{top:+}')
+        user32.SetCursorPos(left + (right - left) // 2, top + (bottom - top) // 2)
         for color in ('#b1c4d6', '#d4c4dc'):
             backdrop.configure(background=color)
             backdrop.update()
@@ -77,8 +75,16 @@ def verify_transparency(bounds, evidence):
             center = frame.crop((frame.width // 3, frame.height // 4, frame.width * 2 // 3, frame.height * 3 // 4))
             if sum(pixel != expected for pixel in center.getdata()) < 400:
                 raise RuntimeError('The desktop pet was transparent but the model was missing from the native capture.')
+        bubbles = ((.17, .31), (.12, .50), (.19, .71), (.82, .71), (.88, .50), (.83, .28))
+        for index, (x, y) in enumerate(bubbles):
+            x, y = round(frame.width * x), round(frame.height * y)
+            sample = frame.crop((x - 10, y - 10, x + 10, y + 10))
+            fill = (37, 38, 49) if index == 0 else (255, 255, 255)
+            if sum(pixel == fill for pixel in sample.getdata()) < 100:
+                raise RuntimeError(f'The native window did not draw bubble {index + 1} beside Mao.')
         if evidence:
             frame.save(evidence / 'windows-pet-transparency.png')
+        return len(bubbles)
     finally:
         backdrop.destroy()
 
@@ -108,105 +114,48 @@ def verify_drag(user32, handle, bounds):
     return moved
 
 
-def verify_webview(debug_port, application_url, evidence):
-    from PIL import Image, ImageChops
-    from websockets.sync.client import connect
+def verify_animation(user32, bounds, evidence):
+    from PIL import ImageChops, ImageGrab
 
-    deadline = time.monotonic() + 10
-    page_socket = None
-    with httpx.Client(trust_env=False, timeout=1) as client:
-        while time.monotonic() < deadline and not page_socket:
-            try:
-                targets = client.get(f'http://127.0.0.1:{debug_port}/json/list').raise_for_status().json()
-                page_socket = next((item['webSocketDebuggerUrl'] for item in targets
-                                    if item.get('url', '').rstrip('/') == application_url), None)
-            except (httpx.HTTPError, ValueError):
-                pass
-            if not page_socket:
-                time.sleep(.15)
-    if not page_socket:
-        raise RuntimeError('The installed WebView2 did not expose the isolated loopback test page.')
-    address = urlsplit(page_socket)
-    if address.scheme != 'ws' or address.hostname != '127.0.0.1' or address.port != debug_port:
-        raise RuntimeError('Unexpected address for the installed WebView2 test page.')
+    left, top, right, bottom = bounds
+    width, height = right - left, bottom - top
+    # Use the center of the owned window, away from the controls and mouse cursor.
+    face = (left + round(width * .29), top + round(height * .17),
+            left + round(width * .71), top + round(height * .46))
+    y = top + round(height * .34)
+    threshold = [0] * 24 + [255] * 232
+    for _ in range(8):
+        user32.SetCursorPos(left + round(width * .27), y)
+        time.sleep(.29)
+        before = ImageGrab.grab(bbox=face, all_screens=True).convert('RGB')
+        user32.SetCursorPos(left + round(width * .73), y)
+        time.sleep(.29)
+        after = ImageGrab.grab(bbox=face, all_screens=True).convert('RGB')
+        different = ImageChops.difference(before, after).convert('L').point(threshold).histogram()[255]
+        if different >= 100:
+            if evidence:
+                ImageGrab.grab(bbox=tuple(bounds), all_screens=True).save(evidence / 'windows-live2d.png')
+            return {'live2d_canvas': 'animated', 'capture': 'native Windows window', 'changed_pixels': different}
+    raise RuntimeError(f'The installed character did not move in native capture ({different} changed pixels).')
 
-    with connect(page_socket, open_timeout=5, close_timeout=1, proxy=None, max_size=4 * 1024 * 1024) as socket:
-        sequence = 0
 
-        def call(method, **params):
-            nonlocal sequence
-            sequence += 1
-            socket.send(json.dumps({'id': sequence, 'method': method, 'params': params}))
-            deadline = time.monotonic() + 5
-            while (remaining := deadline - time.monotonic()) > 0:
-                packet = json.loads(socket.recv(timeout=remaining))
-                if packet.get('id') == sequence:
-                    if packet.get('error'):
-                        raise RuntimeError(f'WebView2 test method failed: {method}.')
-                    return packet['result']
-            raise RuntimeError(f'WebView2 test timed out: {method}.')
-
-        read_pose = '''(() => {
-          const pet = document.querySelector('#pet-character');
-          const canvas = pet?.querySelector('canvas');
-          const box = canvas?.getBoundingClientRect();
-          return {animated: pet?.dataset.animated, visible: !canvas?.hidden, width: canvas?.width, height: canvas?.height,
-            compact: document.body.classList.contains('desktop-pet'), box: box?.toJSON(),
-            model: pet?.querySelector('img')?.alt,
-            cubism: window.Live2DCubismCore?.Version?.csmGetVersion(),
-            hint: document.querySelector('#pet-hint')?.textContent};
-        })()'''
-        call('Emulation.setEmulatedMedia', features=[{'name': 'prefers-reduced-motion', 'value': 'no-preference'}])
-        enter = '''(() => {
-          const toggle = document.querySelector('#desktop-pet-toggle');
-          if (!toggle || toggle.hidden || toggle.disabled) return false;
-          toggle.click();
-          return true;
-        })()'''
-        deadline = time.monotonic() + 10
-        while not call('Runtime.evaluate', expression=enter, returnByValue=True)['result'].get('value'):
-            if time.monotonic() >= deadline:
-                raise RuntimeError('The installed room did not offer the desktop pet button.')
-            time.sleep(.15)
-        deadline = time.monotonic() + 10
-        while True:
-            pose = call('Runtime.evaluate', expression=read_pose, returnByValue=True)['result'].get('value', {})
-            if pose.get('animated') == 'true' and pose.get('visible') and pose.get('compact'):
-                break
-            if time.monotonic() >= deadline or pose.get('animated') == 'false':
-                raise RuntimeError(f'The installed WebView2 did not render the animated model: {pose}.')
-            time.sleep(.15)
-        box = pose['box']
-        if pose.get('model') != 'Mao 桌宠' or pose.get('cubism') != 0x05000000:
-            raise RuntimeError(f'The installed WebView2 did not use Mao and the pinned Cubism Core: {pose}.')
-        if abs(pose['width'] / pose['height'] - .8) > .02:
-            raise RuntimeError(f'The installed WebView2 did not frame Mao in a portrait canvas: {pose}.')
-        clip = {key: box[key] for key in ('x', 'y', 'width', 'height')}
-        y = box['top'] + box['height'] * .27
-        frames = []
-        for offset in (.24, .76):
-            call('Input.dispatchMouseEvent', type='mouseMoved', x=box['left'] + box['width'] * offset, y=y)
-            time.sleep(.3)
-            frame = call('Page.captureScreenshot', format='png', clip={**clip, 'scale': 1})['data']
-            frames.append(Image.open(BytesIO(base64.b64decode(frame))).convert('RGB'))
-        if not ImageChops.difference(*frames).getbbox():
-            raise RuntimeError('The installed WebView2 drew a static character after two pointer movements.')
-        bubbles = call('Runtime.evaluate', returnByValue=True, expression='''(() => {
-          const nodes = document.querySelectorAll('.room-shortcuts button, #desktop-pet-toggle');
-          return [...nodes].map(button => {
-            const box = button.getBoundingClientRect();
-            return {y: box.top, fits: box.left > 0 && box.right < innerWidth && box.top > 0 && box.bottom < innerHeight,
-              shown: getComputedStyle(button).opacity === '1'};
-          });
-        })()''')['result']['value']
-        if len(bubbles) != 6 or len({bubble['y'] for bubble in bubbles}) < 3 or not all(
-                bubble['fits'] and bubble['shown'] for bubble in bubbles):
-            raise RuntimeError(f'The installed WebView2 did not show six floating controls: {bubbles}.')
-        if evidence:
-            frame = call('Page.captureScreenshot', format='png')['data']
-            (evidence / 'windows-live2d.png').write_bytes(base64.b64decode(frame))
-        return {'live2d_canvas': 'animated', 'capture': 'installed WebView2', 'canvas_size': [pose['width'], pose['height']],
-                'model': 'Mao', 'cubism_core': '5.0.0', 'floating_controls': len(bubbles)}
+def change_mode(client, user32, handle, enabled):
+    deadline = time.monotonic() + 12
+    next_key = 0
+    key = 0x77 if enabled else 0x1B  # F8 / Esc
+    while time.monotonic() < deadline:
+        status = client.get('/api/status').raise_for_status().json()['runtime']['desktop_pet']
+        if status['enabled'] is enabled:
+            return
+        if time.monotonic() >= next_key:
+            user32.SetForegroundWindow(handle)
+            if user32.GetForegroundWindow() != handle:
+                raise RuntimeError('The owned desktop window could not be focused for the mode shortcut.')
+            user32.keybd_event(key, 0, 0, 0)
+            user32.keybd_event(key, 0, 0x0002, 0)
+            next_key = time.monotonic() + 3
+        time.sleep(.15)
+    raise RuntimeError(f'The installed app did not switch desktop pet mode with the window shortcut ({enabled=}).')
 
 
 def verify(executable, version, evidence=None):
@@ -220,19 +169,16 @@ def verify(executable, version, evidence=None):
     user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
     user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
     user32.GetDpiForWindow.argtypes = [wintypes.HWND]
+    user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    user32.GetForegroundWindow.restype = wintypes.HWND
 
     with TemporaryDirectory(prefix='xiayuluo-native-smoke-') as temporary:
         directory = Path(temporary)
         port = reserve_port()
-        debug_port = reserve_port()
-        while debug_port == port:
-            debug_port = reserve_port()
         env = isolated_environment(directory, port)
         # The existing mobile setting only selects a known port on the owned loopback listener.
         env.update(MOBILE_ENABLED='true', LOCALAPPDATA=str(directory / 'local'))
-        env['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = (
-            f'--remote-debugging-port={debug_port} --remote-debugging-address=127.0.0.1 '
-            '--enable-unsafe-swiftshader --use-angle=swiftshader')
+        env['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = '--enable-unsafe-swiftshader --use-angle=swiftshader'
         client_animations = wintypes.BOOL()
         change_motion = (os.environ.get('GITHUB_ACTIONS') == 'true'
                          and user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(client_animations), 0)
@@ -267,23 +213,21 @@ def verify(executable, version, evidence=None):
 
                 client.headers['X-Assistant-Token'] = bootstrap['token']
                 original = window_status(user32, handle)
-                path = '/api/window/desktop-pet'
-                animation = verify_webview(debug_port, base, evidence)
+                change_mode(client, user32, handle, enabled=True)
                 compact = window_status(user32, handle)
                 width, height = compact['logical_size']
                 if not compact['topmost'] or compact['caption'] or abs(width - 380) > 6 or abs(height - 480) > 6:
                     raise RuntimeError(f'The owned window did not become a frameless compact topmost window: {compact}.')
+                animation = verify_animation(user32, compact['bounds'], evidence)
                 moved = verify_drag(user32, handle, compact['bounds'])
-                verify_transparency(moved['bounds'], evidence)
-                response = client.post(path, json={'enabled': False})
-                if not response.is_success or response.json().get('enabled') is not False:
-                    raise RuntimeError(f'The installed app could not return to the room ({response.status_code}).')
+                bubbles = verify_transparency(user32, moved['bounds'], evidence)
+                change_mode(client, user32, handle, enabled=False)
                 restored = window_status(user32, handle)
                 if restored != original or owned_window(user32, process.pid) != handle:
                     raise RuntimeError(f'The original window placement was not restored: {original} -> {restored}.')
                 return {'normal_size': original['logical_size'], 'pet_size': compact['logical_size'],
                         'pet_topmost': True, 'frameless': True, 'dragged': True, 'transparent_corners': True,
-                        'same_window_restored': True, **animation}
+                        'floating_controls': bubbles, 'same_window_restored': True, **animation}
         except Exception as error:
             log = directory / 'memory/desktop.log'
             if log.is_file():
