@@ -78,7 +78,10 @@ jobs:
             foreach ($location in @('DesktopDirectory', 'Programs')) {
               $path = Join-Path ([Environment]::GetFolderPath($location)) '夏鱼洛.lnk'
               if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing installed shortcut in $location." }
-              $link = $shell.CreateShortcut($path)
+              # WScript returned empty fields when reading the Chinese filename on the runner.
+              $copy = Join-Path $env:RUNNER_TEMP "Xiayuluo-$location.lnk"
+              Copy-Item -LiteralPath $path -Destination $copy
+              $link = $shell.CreateShortcut($copy)
               $iconLocation = $link.IconLocation -split ',\s*'
               if ($link.TargetPath -ne $app -or $iconLocation.Count -ne 2 -or $iconLocation[0].Trim('"') -ne $icon -or $iconLocation[1] -ne '0') {
                 throw "The shortcut in $location does not point to the installed app and Mao icon."
