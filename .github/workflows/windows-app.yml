@@ -34,6 +34,19 @@ jobs:
             $path = Join-Path ([Environment]::GetFolderPath($location)) '夏鱼洛.lnk'
             if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing fixture shortcut in $location." }
             $link = $shell.CreateShortcut($path)
+            $asciiPath = Join-Path $env:RUNNER_TEMP "ShortcutFixture-$location.lnk"
+            Copy-Item -LiteralPath $path -Destination $asciiPath
+            $asciiLink = $shell.CreateShortcut($asciiPath)
+            $appShell = New-Object -ComObject Shell.Application
+            $shortcutFolder = $appShell.NameSpace((Split-Path -Parent $path))
+            $shortcutItem = $shortcutFolder.ParseName((Split-Path -Leaf $path))
+            $shellLink = $shortcutItem.GetLink
+            $bytes = [IO.File]::ReadAllBytes($path)
+            $wide = [Text.Encoding]::Unicode.GetString($bytes)
+            $wideShifted = [Text.Encoding]::Unicode.GetString($bytes, 1, $bytes.Length - 1)
+            $ansi = [Text.Encoding]::ASCII.GetString($bytes)
+            $containsTarget = $wide.Contains($app) -or $wideShifted.Contains($app) -or $ansi.Contains($app)
+            $containsIcon = $wide.Contains($icon) -or $wideShifted.Contains($icon) -or $ansi.Contains($icon)
             $iconLocation = $link.IconLocation -split ',\s*'
             $facts = @{
               mode = $location
@@ -42,6 +55,12 @@ jobs:
               icon = $link.IconLocation
               expectedIcon = $icon
               iconParts = @($iconLocation)
+              asciiTarget = $asciiLink.TargetPath
+              asciiIcon = $asciiLink.IconLocation
+              shellTarget = $shellLink.Path
+              size = $bytes.Length
+              containsTarget = $containsTarget
+              containsIcon = $containsIcon
               targetMatches = ($link.TargetPath -eq $app)
               pathMatches = ($iconLocation[0].Trim('"') -eq $icon)
               indexMatches = ($iconLocation[1] -eq '0')
