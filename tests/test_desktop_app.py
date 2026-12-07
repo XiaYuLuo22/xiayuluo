@@ -222,7 +222,7 @@ def test_renderer_failure_does_not_leave_a_service(tmp_path):
     def create(title, url, **options):
         urls.append(url)
         return SimpleNamespace(events=SimpleNamespace(closing=Event(None, should_lock=True), shown=Event(None)),
-                               destroy=lambda: None, load_url=lambda url: None)
+                               destroy=lambda: None, load_url=lambda url: None, expose=lambda callback: None)
     def fail(**options):
         raise RuntimeError('renderer fixture failed')
     adapter = SimpleNamespace(create_window=create, start=fail, settings={})
