@@ -206,7 +206,7 @@ def update_location_safe(install_dir, config_file, settings):
         return False
 
 
-def set_pet_backdrop(form, compact, shadow):
+def set_pet_backdrop(form, compact):
     import ctypes
     from ctypes import wintypes
 
@@ -224,7 +224,7 @@ def set_pet_backdrop(form, compact, shadow):
     for attribute, value in attributes:
         setting = wintypes.DWORD(value)
         dwm.DwmSetWindowAttribute(handle, attribute, ctypes.byref(setting), ctypes.sizeof(setting))
-    inset = -1 if compact else int(shadow)
+    inset = -1 if compact else 0
     margins = (ctypes.c_int * 4)(inset, inset, inset, inset)
     if dwm.DwmExtendFrameIntoClientArea(handle, ctypes.byref(margins)) < 0:
         raise OSError('Windows could not update the desktop pet backdrop.')
@@ -248,7 +248,7 @@ def desktop_pet_controller(window):
             def refresh_backdrop():
                 if room_placement is not None:
                     try:
-                        set_pet_backdrop(form, True, window.shadow)
+                        set_pet_backdrop(form, True)
                     except OSError:
                         logging.getLogger(__name__).warning('Could not refresh the desktop pet backdrop', exc_info=True)
 
@@ -271,7 +271,7 @@ def desktop_pet_controller(window):
             form.Bounds = bounds
             form.WindowState = state
             window.on_top = on_top
-            set_pet_backdrop(form, compact, window.shadow)
+            set_pet_backdrop(form, compact)
             form.Invalidate(True)
 
         def apply():
@@ -294,14 +294,14 @@ def desktop_pet_controller(window):
                     for menu, _ in menus:
                         menu.Visible = False
                     form.BackColor = Color.Black
-                    form.webview.DefaultBackgroundColor = Color.Transparent
+                    form.webview.DefaultBackgroundColor = Color.FromArgb(0, 0, 0, 0)
                     window.resize(380, 480)
                     x = pet_location.X if pet_location is not None else area.Right - form.Width - 16
                     y = pet_location.Y if pet_location is not None else area.Top + 16
                     form.Location = Point(max(area.Left, min(x, area.Right - form.Width)),
                                           max(area.Top, min(y, area.Bottom - form.Height)))
                     window.on_top = True
-                    set_pet_backdrop(form, True, window.shadow)
+                    set_pet_backdrop(form, True)
                     if not watching_theme:
                         # pywebview reapplies its Mica backdrop after a Windows theme change.
                         form.FormClosed += stop_watching_theme
@@ -351,7 +351,7 @@ def run_window(settings, config_file, *, webview_module=None, debug=False, insta
         webview_module.settings["IGNORE_SSL_ERRORS"] = False
         window = webview_module.create_window("夏鱼洛", service.url, width=1440, height=960,
             min_size=(360, 400), background_color="#fcfaf8", text_select=True,
-            confirm_close=True)
+            confirm_close=True, transparent=sys.platform == "win32")
         if window is None:
             raise RuntimeError("无法创建桌面窗口。")
         if sys.platform == "win32":
@@ -410,6 +410,9 @@ def run_window(settings, config_file, *, webview_module=None, debug=False, insta
             MenuAction("重新加载界面", lambda: window.load_url(service.url)),
             MenuAction("退出", window.destroy),
         ])]
+        if sys.platform == "win32":
+            # Initialize WebView2 with an alpha surface so a later frameless resize can use it.
+            os.environ["WEBVIEW2_DEFAULT_BACKGROUND_COLOR"] = "00000000"
         webview_module.start(gui="edgechromium" if sys.platform == "win32" else None,
             debug=debug, private_mode=True, http_server=False, menu=menu,
             localization={"global.quitConfirmation": "退出夏鱼洛并停止正在执行的任务？",
