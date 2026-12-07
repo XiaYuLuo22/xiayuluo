@@ -1446,8 +1446,9 @@ def test_browser_proactive_is_opt_in_independent_and_explains_privacy(page, brow
     playwright_api.expect(voice).to_contain_text('旁人或电视声音也可能被识别')
     page.locator('#proactive-setting').click()
     playwright_api.expect(page.locator('#proactive-setting')).not_to_be_checked()
+    polls_after_disable = len(polls)
     page.evaluate('pollProactive()')
-    assert calls[-1] == {'enabled': False} and not polls
+    assert calls[-1] == {'enabled': False} and len(polls) == polls_after_disable
     assert app.state.memory.sessions() == [] and not app.state.model_requests
 
 
