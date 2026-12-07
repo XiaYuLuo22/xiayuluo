@@ -277,7 +277,11 @@ def test_live2d_pet_draws_and_reacts_offline_with_no_chat_request(browser_app):
                 const value = (id) => values[ids.indexOf(id)];
                 if (value('ParamAngleX') < -6) observed.testGaze = 'left';
                 if (value('ParamEyeLOpen') < 0.5) observed.testBlink = 'closed';
-                if (value('ParamEyeLSmile') > 0.3) observed.testDelight = 'active';
+                if (Math.abs(value('ParamBodyAngleZ')) > 1) observed.testIdle = 'active';
+                if (Math.abs(value('ParamArmLB01')) > 12) observed.testHat = 'raised';
+                if (value('ParamArmLA01') > 8 && value('ParamArmRA01') > 8) observed.testArms = 'open';
+                if (Math.abs(value('ParamBodyAngleZ')) > 7) observed.testSway = 'active';
+                if (value('ParamWandInk') > 0.5) observed.testMagic = 'active';
                 if (value('ParamA') > 0.06 && value('ParamEyeLSmile') === 0) observed.testMouth = 'speaking';
                 if (value('ParamAngleX') === 0 && value('ParamEyeLOpen') === 1 && value('ParamBreath') === 0.25) {
                     observed.testMotion = 'reduced';
@@ -288,12 +292,24 @@ def test_live2d_pet_draws_and_reacts_offline_with_no_chat_request(browser_app):
         page.context.set_offline(True)
         pet.hover(position={'x': 55, 'y': 170})
         playwright_api.expect(pet).to_have_attribute('data-test-gaze', 'left')
-        pet.press('Enter')
-        playwright_api.expect(page.locator('#pet-reaction')).to_have_text('嗨。')
-        playwright_api.expect(pet).to_have_attribute('data-test-delight', 'active')
         playwright_api.expect(pet).to_have_attribute('data-test-blink', 'closed')
         page.locator('#room-stage').evaluate("(room) => room.dataset.speaking = 'true'")
         playwright_api.expect(pet).to_have_attribute('data-test-mouth', 'speaking')
+        page.locator('#room-stage').evaluate("(room) => room.dataset.speaking = 'false'")
+        page.mouse.move(0, 0)
+        playwright_api.expect(pet).to_have_attribute('data-test-idle', 'active', timeout=15000)
+        pet.press('Enter')
+        playwright_api.expect(page.locator('#pet-reaction')).to_have_text('嗨。')
+        playwright_api.expect(pet).to_have_attribute('data-test-hat', 'raised')
+        pet.press('Enter')
+        playwright_api.expect(page.locator('#pet-reaction')).to_have_text('我在。')
+        playwright_api.expect(pet).to_have_attribute('data-test-arms', 'open')
+        pet.press('Enter')
+        playwright_api.expect(page.locator('#pet-reaction')).to_have_text('嗯？')
+        playwright_api.expect(pet).to_have_attribute('data-test-sway', 'active')
+        pet.press('Enter')
+        playwright_api.expect(page.locator('#pet-reaction')).to_have_text('送你一颗心。')
+        playwright_api.expect(pet).to_have_attribute('data-test-magic', 'active')
         page.emulate_media(reduced_motion='reduce')
         playwright_api.expect(pet).to_have_attribute('data-test-motion', 'reduced')
         page.context.set_offline(False)

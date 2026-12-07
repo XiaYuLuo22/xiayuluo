@@ -1,5 +1,6 @@
 import {
-  CubismFramework, CubismMatrix44, CubismMoc, CubismPose, CubismRenderer_WebGL,
+  CubismFramework, CubismMatrix44, CubismMoc, CubismMotion, CubismMotionManager,
+  CubismPose, CubismRenderer_WebGL, csmVector,
 } from './cubism-framework.js';
 
 async function modelFile(name) {
@@ -8,11 +9,15 @@ async function modelFile(name) {
   return response.arrayBuffer();
 }
 
-export async function createRenderer(canvas) {
+export async function createRenderer(canvas, motionNames = []) {
   const image = new Image();
   image.src = new URL('./mao/texture_00.png', import.meta.url);
-  const [modelBytes, poseBytes] = await Promise.all([
-    modelFile('Mao.moc3'), modelFile('Mao.pose3.json'), image.decode(),
+  const [modelBytes, poseBytes, motionFiles] = await Promise.all([
+    modelFile('Mao.moc3'), modelFile('Mao.pose3.json'),
+    Promise.all(motionNames.map(async (name) => [
+      name, await modelFile(`motions/${name}.motion3.json`).catch(() => null),
+    ])),
+    image.decode(),
   ]);
   const gl = canvas.getContext('webgl', { alpha: true, antialias: true });
   if (!gl) throw new Error('WebGL is unavailable.');
@@ -24,15 +29,16 @@ export async function createRenderer(canvas) {
   if (!model) throw new Error('The Mao model could not be loaded.');
   const pose = CubismPose.create(poseBytes, poseBytes.byteLength);
   pose.reset(model);
+  model.saveParameters();
 
   const renderer = new CubismRenderer_WebGL();
   renderer.initialize(model);
   renderer.startUp(gl);
   renderer.setIsPremultipliedAlpha(true);
   const matrix = new CubismMatrix44();
-  // Frame Mao's face and hat in the room and compact window.
-  matrix.scale(2.84, 2.84);
-  matrix.translate(0.11, -0.99);
+  // Leave room above the hat and beside the shoulders for the hands and wand.
+  matrix.scale(2.54, 2.54);
+  matrix.translate(0.17, -0.90);
   renderer.setMvpMatrix(matrix);
 
   const texture = gl.createTexture();
@@ -47,8 +53,35 @@ export async function createRenderer(canvas) {
 
   const ids = CubismFramework.getIdManager();
   const setParameter = (id, value) => model.setParameterValueById(ids.getId(id), value);
+  const blinkIds = new csmVector();
+  blinkIds.pushBack(ids.getId('ParamEyeLOpen'));
+  blinkIds.pushBack(ids.getId('ParamEyeROpen'));
+  const lipIds = new csmVector();
+  lipIds.pushBack(ids.getId('ParamA'));
+  const motionPlayer = new CubismMotionManager();
+  const motions = new Map();
+  for (const [name, bytes] of motionFiles) {
+    if (!bytes) continue;
+    try {
+      const motion = CubismMotion.create(bytes, bytes.byteLength);
+      motion.setEffectIds(blinkIds, lipIds);
+      motions.set(name, motion);
+    } catch {
+      // An unavailable gesture leaves gaze, blinking and speech animation usable.
+    }
+  }
   return {
-    draw(x, y, eyes, breath, delight, hair, mouth) {
+    get motionPlaying() { return !motionPlayer.isFinished(); },
+    playMotion(name) {
+      const motion = motions.get(name);
+      if (motion) motionPlayer.startMotionPriority(motion, false, 1);
+    },
+    stopMotion() {
+      motionPlayer.stopAllMotions();
+      pose.reset(model);
+    },
+    draw(x, y, eyes, breath, delight, hair, mouth, delta = 0) {
+      model.loadParameters();
       setParameter('ParamAngleX', x * 16);
       setParameter('ParamAngleY', y * 11);
       setParameter('ParamAngleZ', x * -4 + delight * 4);
@@ -65,6 +98,12 @@ export async function createRenderer(canvas) {
       setParameter('ParamHairFront', hair * 0.40);
       setParameter('ParamHairSideL', hair * 0.45);
       setParameter('ParamHairSideR', -hair * 0.40);
+      if (!motionPlayer.isFinished()) {
+        motionPlayer.updateMotion(model, delta);
+        if (motionPlayer.isFinished()) pose.reset(model);
+        else pose.updateParameters(model, delta);
+      }
+      if (mouth > 0) setParameter('ParamA', mouth);
       model.update();
 
       const scale = Math.min(window.devicePixelRatio || 1, 2);
@@ -77,6 +116,8 @@ export async function createRenderer(canvas) {
       renderer.drawModel();
     },
     release() {
+      motionPlayer.release();
+      for (const motion of motions.values()) motion.release();
       renderer.release();
       gl.deleteTexture(texture);
       moc.deleteModel(model);

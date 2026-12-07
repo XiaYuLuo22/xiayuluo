@@ -15,11 +15,13 @@ Python 依赖通过 `pyproject.toml` 和 `requirements.lock` 管理，包括 Fas
 
 ## 桌宠模型
 
-Windows 房间和置顶桌宠使用 Live2D 官方样例 **Mao Niziiro**。模型、纹理和姿势来自 Cubism Web Samples 5-r.5 的固定提交。官方样例条款、素材协议和 Cubism Core 协议随包提供，安装时可阅读。[模型来源](https://github.com/Live2D/CubismWebSamples/tree/ed1e0b714826d92469b9e51cacc3346f4e393f03/Samples/Resources/Mao) · [素材与运行库许可](assistant/static/pet/LIVE2D-LICENSES.txt)
+Windows 房间和置顶桌宠使用 Live2D 官方样例 **Mao Niziiro**。模型、纹理、姿势和动作来自 Cubism Web Samples 5-r.5 的固定提交。官方样例条款、素材协议和 Cubism Core 协议随包提供，安装时可阅读。[模型来源](https://github.com/Live2D/CubismWebSamples/tree/ed1e0b714826d92469b9e51cacc3346f4e393f03/Samples/Resources/Mao) · [素材与运行库许可](assistant/static/pet/LIVE2D-LICENSES.txt)
 
 This content uses sample data owned and copyrighted by Live2D Inc. The sample data are utilized in accordance with terms and conditions set by Live2D Inc. This content itself is created at the author’s sole discretion.
 
-Mao 使用官方 Cubism Core 5.0.0 和 Cubism Web Framework 5-r.1。Core 保留原始发布字节和版权说明，采用 Live2D Proprietary Software License。Framework 采用 Live2D Open Software License，使用 esbuild 0.25.12 打包模型、姿势、矩阵和 WebGL 渲染模块，原始许可随包提供。模型与运行库的来源及散列记录在 `tools/frontend-vendor.lock.json`，在本机离线加载。静态图来自官方 SDK 渲染的中性姿态。[Core 授权](https://github.com/Live2D/CubismWebSamples/tree/ed1e0b714826d92469b9e51cacc3346f4e393f03/Core) · [Framework 源码](https://github.com/Live2D/CubismWebFramework/tree/2d3596a2b1152b2edb684ded43d38a280ce3f49c) · [SDK 发行条件](https://www.live2d.com/en/download/cubism-sdk/release-license/)
+Mao 使用官方 Cubism Core 5.0.0 和 Cubism Web Framework 5-r.1。Core 保留原始发布字节和版权说明，采用 Live2D Proprietary Software License。Framework 采用 Live2D Open Software License，使用 esbuild 0.25.12 打包模型、姿势、动作、矩阵和 WebGL 渲染模块，原始许可随包提供。模型与运行库的来源及散列记录在 `tools/frontend-vendor.lock.json`，在本机离线加载。静态图来自官方 SDK 渲染的中性姿态。[Core 授权](https://github.com/Live2D/CubismWebSamples/tree/ed1e0b714826d92469b9e51cacc3346f4e393f03/Core) · [Framework 源码](https://github.com/Live2D/CubismWebFramework/tree/2d3596a2b1152b2edb684ded43d38a280ce3f49c) · [SDK 发行条件](https://www.live2d.com/en/download/cubism-sdk/release-license/)
+
+重新打包 Cubism Web Framework 时，将 `tools/pet-runtime/cubism-web-entry.ts` 放在上述固定版本的 Framework 源码根目录，使用 esbuild 0.25.12 生成面向浏览器的 ES2020 模块。另保留生成文件的版权说明。
 
 ### 0.1.26 的 Arch-chan
 

@@ -4,15 +4,26 @@ const canvas = pet.querySelector('canvas');
 const reaction = document.querySelector('#pet-reaction');
 const hint = document.querySelector('#pet-hint');
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
-const greetings = ['嗨。', '我在。', '嗯？'];
-let greeting = 0;
+const idleMotion = 'mtn_01';
+const reactions = [
+  ['mtn_04', '嗨。'],
+  ['mtn_02', '我在。'],
+  ['mtn_03', '嗯？'],
+  ['special_01', '送你一颗心。'],
+];
+let nextReaction = 0;
 let pettedAt = -Infinity;
 let reactionTimer;
 
 pet.addEventListener('click', () => {
-  pettedAt = performance.now();
-  reaction.textContent = greetings[greeting];
-  greeting = (greeting + 1) % greetings.length;
+  const now = performance.now();
+  if (now - pettedAt < 250) return;
+  pettedAt = now;
+  idleSeconds = 0;
+  const [motion, text] = reactions[nextReaction];
+  nextReaction = (nextReaction + 1) % reactions.length;
+  if (!reducedMotion.matches) renderer?.playMotion(motion);
+  reaction.textContent = text;
   clearTimeout(reactionTimer);
   pet.classList.remove('petted');
   void pet.offsetWidth;
@@ -28,9 +39,11 @@ const gaze = { x: 0, y: 0 };
 let renderer, interval;
 let visible = false;
 let lastFrame = 0;
+let idleSeconds = 0;
 let since;
 
 room.addEventListener('pointermove', (event) => {
+  idleSeconds = 0;
   const bounds = pet.getBoundingClientRect();
   const limit = (value) => Math.max(-1, Math.min(1, value));
   aim.x = limit((event.clientX - bounds.left - bounds.width / 2) / bounds.width * 2);
@@ -42,7 +55,8 @@ room.addEventListener('pointerleave', () => { aim.x = aim.y = 0; });
 function animate() {
   if (!renderer || !visible || document.hidden) return;
   const now = performance.now();
-  const ease = 1 - Math.exp(-Math.min(now - lastFrame, 100) / 115);
+  const elapsed = Math.min(now - lastFrame, 100);
+  const ease = 1 - Math.exp(-elapsed / 115);
   lastFrame = now;
   gaze.x += (aim.x - gaze.x) * ease;
   gaze.y += (aim.y - gaze.y) * ease;
@@ -53,11 +67,20 @@ function animate() {
   const touched = Math.max(0, 1 - (now - pettedAt) / 930);
   const delight = Math.sin(Math.PI * (1 - touched)) * Math.sqrt(touched);
   const hair = Math.sin(life * 2.1) * 0.21 + (aim.x - gaze.x) * 0.55;
-  const mouth = room.dataset.speaking === 'true' ? 0.08 + 0.18 * Math.abs(Math.sin(life * 13) * Math.cos(life * 8)) : 0;
+  const speaking = room.dataset.speaking === 'true';
+  const mouth = speaking ? 0.08 + 0.18 * Math.abs(Math.sin(life * 13) * Math.cos(life * 8)) : 0;
+  const delta = elapsed / 1000;
   try {
+    if (!reducedMotion.matches) {
+      idleSeconds = speaking || renderer.motionPlaying ? 0 : idleSeconds + delta;
+      if (idleSeconds >= 8) {
+        renderer.playMotion(idleMotion);
+        idleSeconds = 0;
+      }
+    }
     renderer.draw(...(reducedMotion.matches
       ? [0, 0, 1, 0.25, 0, 0, 0]
-      : [gaze.x, gaze.y, eyes, breath, delight, hair, mouth]));
+      : [gaze.x, gaze.y, eyes, breath, delight, hair, mouth, delta]));
     canvas.hidden = false;
     pet.dataset.animated = 'true';
   } catch {
@@ -67,10 +90,16 @@ function animate() {
 
 function updateActivity() {
   clearInterval(interval);
-  if (visible && renderer && !document.hidden) {
-    animate();
-    if (renderer && !reducedMotion.matches) interval = setInterval(animate, 1000 / 30);
+  if (!renderer) return;
+  hint.textContent = reducedMotion.matches ? '点击打招呼' : '点击换个动作';
+  if (!visible || document.hidden || reducedMotion.matches) {
+    idleSeconds = 0;
+    renderer.stopMotion();
   }
+  if (!visible || document.hidden) return;
+  lastFrame = performance.now();
+  animate();
+  if (renderer && !reducedMotion.matches) interval = setInterval(animate, 1000 / 30);
 }
 
 function showPoster() {
@@ -94,7 +123,7 @@ canvas.addEventListener('webglcontextlost', showPoster, { once: true });
 
 async function start() {
   const { createRenderer } = await import('./renderer.js');
-  renderer = await createRenderer(canvas);
+  renderer = await createRenderer(canvas, [idleMotion, ...reactions.map(([motion]) => motion)]);
   since = performance.now();
   updateActivity();
 }

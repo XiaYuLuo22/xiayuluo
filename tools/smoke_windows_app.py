@@ -13,6 +13,9 @@ import httpx
 PET_FILES = (
     'index.js', 'renderer.js', 'live2dcubismcore.min.js', 'cubism-framework.js',
     'mao.webp', 'mao/Mao.moc3', 'mao/Mao.pose3.json', 'mao/texture_00.png',
+    'mao/motions/mtn_01.motion3.json', 'mao/motions/mtn_02.motion3.json',
+    'mao/motions/mtn_03.motion3.json', 'mao/motions/mtn_04.motion3.json',
+    'mao/motions/special_01.motion3.json',
     'LIVE2D-LICENSES.txt', 'CUBISM-FRAMEWORK-LICENSE.md',
 )
 

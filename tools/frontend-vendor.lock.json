@@ -65,7 +65,7 @@
     {
       "path": "assistant/static/pet/cubism-framework.js",
       "source": "https://github.com/Live2D/CubismWebFramework/tree/2d3596a2b1152b2edb684ded43d38a280ce3f49c",
-      "sha256": "29567616c9e04ccd9f66c934e0af92f447a214348a92bb98833e248d896ddd4a"
+      "sha256": "6d8137521066407400c01f424f2751949fa016ded361dbdbc4dcba5fa5327d66"
     },
     {
       "path": "assistant/static/pet/CUBISM-FRAMEWORK-LICENSE.md",
@@ -95,7 +95,32 @@
     {
       "path": "assistant/static/pet/mao.webp",
       "source": "Neutral pose rendered by the bundled Cubism Core and Web Framework",
-      "sha256": "853297d82ebab9507de1a6c41e46132a3f8ff689f9eb5b1f6bd3f31f1a29e18b"
+      "sha256": "0f8f06a3c0fd4dacf1201e66d5510cf91cf35fcf2959ad34777aaca8f7045a9e"
+    },
+    {
+      "path": "assistant/static/pet/mao/motions/mtn_01.motion3.json",
+      "source": "https://github.com/Live2D/CubismWebSamples/blob/ed1e0b714826d92469b9e51cacc3346f4e393f03/Samples/Resources/Mao/motions/mtn_01.motion3.json",
+      "sha256": "4a17c9b0b4ffd42ee5b8386cba0ae18916953ac693d79f44cd831bf5d59877f6"
+    },
+    {
+      "path": "assistant/static/pet/mao/motions/mtn_02.motion3.json",
+      "source": "https://github.com/Live2D/CubismWebSamples/blob/ed1e0b714826d92469b9e51cacc3346f4e393f03/Samples/Resources/Mao/motions/mtn_02.motion3.json",
+      "sha256": "aa8c78c03f1d5fe143eedecfb7d077e7e4a7804c93723ba661eef2dd6a5d5ae0"
+    },
+    {
+      "path": "assistant/static/pet/mao/motions/mtn_03.motion3.json",
+      "source": "https://github.com/Live2D/CubismWebSamples/blob/ed1e0b714826d92469b9e51cacc3346f4e393f03/Samples/Resources/Mao/motions/mtn_03.motion3.json",
+      "sha256": "e31eab8c371a253322c68968dbe5895e3029562f31a5b8d277012e94b0a6badd"
+    },
+    {
+      "path": "assistant/static/pet/mao/motions/mtn_04.motion3.json",
+      "source": "https://github.com/Live2D/CubismWebSamples/blob/ed1e0b714826d92469b9e51cacc3346f4e393f03/Samples/Resources/Mao/motions/mtn_04.motion3.json",
+      "sha256": "a95f67d35c81755dee7f3be1e5e60171f090026725f628c99a1e3585985a1ac1"
+    },
+    {
+      "path": "assistant/static/pet/mao/motions/special_01.motion3.json",
+      "source": "https://github.com/Live2D/CubismWebSamples/blob/ed1e0b714826d92469b9e51cacc3346f4e393f03/Samples/Resources/Mao/motions/special_01.motion3.json",
+      "sha256": "141320d2e8913097156bf61aa2c27cd51ffcf8ba5d288172da288d2afcc164db"
     }
   ]
 }
