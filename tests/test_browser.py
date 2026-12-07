@@ -1094,16 +1094,34 @@ def test_reply_speech_failure_preserves_successful_text_and_session_switch_stops
     _, app = browser_app
     native = attach_speech(page, app)
     native.fail = RuntimeError('private driver error')
+    refreshes = []
+    hold_refresh = True
+
+    def hold_session_refresh(route):
+        if hold_refresh and route.request.method == 'GET':
+            refreshes.append(route)
+        else:
+            route.continue_()
+
+    page.route('**/api/sessions', hold_session_refresh)
     page.locator('#prompt').fill('朗读失败仍然显示回复')
-    page.locator('#send').click()
+    with page.expect_request(lambda request: request.method == 'GET' and request.url.endswith('/api/sessions')):
+        page.locator('#send').click()
     playwright_api.expect(page.locator('.message.assistant .message-body').last).to_have_text('你好，这是流式回复。')
     playwright_api.expect(page.locator('#stop')).to_be_hidden()
     playwright_api.expect(page.locator('.message.assistant .message-body').last).to_have_text('你好，这是流式回复。')
     assert page.locator('.message.assistant.error').count() == 0
     playwright_api.expect(page.locator('#toast')).to_contain_text('文字回复已完成')
+    new_chat = page.locator('#new-chat')
+    playwright_api.expect(new_chat).to_be_disabled()
+    assert refreshes
+    hold_refresh = False
+    for refresh in refreshes:
+        refresh.continue_()
+    playwright_api.expect(new_chat).to_be_enabled()
     native.speaking = True
     previous = native.generation
-    page.locator('#new-chat').click()
+    new_chat.click()
     playwright_api.expect(page.locator('#welcome')).to_be_visible()
     assert not native.speaking and native.generation > previous
 

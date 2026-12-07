@@ -865,7 +865,7 @@ function setBusy(busy) {
   $('#stop').hidden = !busy;
   $('#room-stop-reply').hidden = !busy;
   $('#prompt').disabled = busy;
-  $('#new-chat').disabled = busy || state.creatingSession;
+  $('#new-chat').disabled = busy || state.sending || state.creatingSession;
   $('#mode-toggle').disabled = busy;
   renderCommandControls();
   renderMouseControl();
@@ -1262,6 +1262,7 @@ async function submitPrompt(input, mode, fromCommand = false) {
     mouse_control: !reply && granted && (mode === 'mouse' || (!fromCommand && mode === 'chat')),
     ...(mode === 'mouse' ? { mouse_only: true } : {}), ...(reply ? { reply_to_notice: reply.id } : {}) };
   state.sending = true;
+  $('#new-chat').disabled = true;
   renderCommandControls();
   stopTypingHint();
   try {
@@ -1280,6 +1281,7 @@ async function submitPrompt(input, mode, fromCommand = false) {
     if (accepted && reply && state.replyNotice === reply) setNoticeReply(null);
   } finally {
     state.sending = false;
+    $('#new-chat').disabled = state.busy || state.creatingSession;
     renderCommandControls();
     renderRoomCommand();
   }
