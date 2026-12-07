@@ -1,2 +1,4 @@
 *.cmd text eol=crlf
 assistant/static/vendor/* -text
+assistant/static/pet/* -text
+tools/pet-runtime/*.moc3 -text
