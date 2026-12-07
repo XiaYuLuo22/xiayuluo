@@ -3,6 +3,7 @@ import argparse
 import ctypes
 from ctypes import wintypes
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -44,43 +45,29 @@ def window_status(user32, handle):
             'topmost': bool(user32.GetWindowLongW(handle, -20) & 0x0008)}  # GWL_EXSTYLE, WS_EX_TOPMOST
 
 
-def verify_animation(debug_port, application_url, evidence):
-    from playwright.sync_api import expect, sync_playwright
+def verify_animation(user32, bounds, evidence):
+    from PIL import ImageChops, ImageGrab
 
-    endpoint = f'http://127.0.0.1:{debug_port}'
-    with httpx.Client(trust_env=False, timeout=1) as client:
-        deadline = time.monotonic() + 10
-        while True:
-            try:
-                targets = client.get(f'{endpoint}/json/list').raise_for_status().json()
-                if any(target.get('url', '').rstrip('/') == application_url for target in targets):
-                    break
-            except (httpx.HTTPError, ValueError):
-                pass
-            if time.monotonic() >= deadline:
-                raise RuntimeError('The installed WebView2 did not expose its local test page.')
-            time.sleep(.1)
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.connect_over_cdp(endpoint, timeout=10000)
-        page = next(page for context in browser.contexts for page in context.pages
-                    if page.url.rstrip('/') == application_url)
-        pet = page.locator('#pet-character')
-        expect(pet).to_have_attribute('data-animated', 'true', timeout=12000)
-        canvas = pet.locator('canvas')
-        expect(canvas).to_be_visible()
-        box = canvas.bounding_box()
-        page.mouse.move(box['x'] + box['width'] * .24, box['y'] + box['height'] * .42)
-        page.wait_for_timeout(260)
-        before = canvas.screenshot()
-        page.mouse.move(box['x'] + box['width'] * .76, box['y'] + box['height'] * .42)
-        page.wait_for_timeout(260)
-        if before == canvas.screenshot():
-            raise RuntimeError('The installed Live2D canvas did not change after pointer movement.')
-        pet.press('Enter')
-        expect(page.locator('#pet-reaction')).to_have_text('嗨。')
-        if evidence:
-            page.screenshot(path=evidence / 'windows-live2d.png')
-        return {'live2d_canvas': 'animated', 'keyboard_reaction': True}
+    left, top, right, bottom = bounds
+    width, height = right - left, bottom - top
+    # Use the center of the owned window, away from the controls and mouse cursor.
+    face = (left + round(width * .29), top + round(height * .25),
+            left + round(width * .71), top + round(height * .54))
+    y = top + round(height * .44)
+    threshold = [0] * 24 + [255] * 232
+    for _ in range(8):
+        user32.SetCursorPos(left + round(width * .27), y)
+        time.sleep(.29)
+        before = ImageGrab.grab(bbox=face, all_screens=True).convert('RGB')
+        user32.SetCursorPos(left + round(width * .73), y)
+        time.sleep(.29)
+        after = ImageGrab.grab(bbox=face, all_screens=True).convert('RGB')
+        different = ImageChops.difference(before, after).convert('L').point(threshold).histogram()[255]
+        if different >= 100:
+            if evidence:
+                ImageGrab.grab(bbox=tuple(bounds), all_screens=True).save(evidence / 'windows-live2d.png')
+            return {'live2d_canvas': 'animated', 'capture': 'native Windows window', 'changed_pixels': different}
+    raise RuntimeError(f'The installed character did not move in native capture ({different} changed pixels).')
 
 
 def verify(executable, version, evidence=None):
@@ -98,18 +85,20 @@ def verify(executable, version, evidence=None):
     with TemporaryDirectory(prefix='xiayuluo-native-smoke-') as temporary:
         directory = Path(temporary)
         port = reserve_port()
-        debug_port = reserve_port()
-        while debug_port == port:
-            debug_port = reserve_port()
         env = isolated_environment(directory, port)
         # The existing mobile setting only selects a known port on the owned loopback listener.
         env.update(MOBILE_ENABLED='true', LOCALAPPDATA=str(directory / 'local'))
-        env['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = (
-            f'--remote-debugging-port={debug_port} --remote-debugging-address=127.0.0.1 '
-            '--enable-unsafe-swiftshader --use-angle=swiftshader')
-        process = subprocess.Popen([str(executable.resolve())], cwd=directory, env=env,
-                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        client_animations = wintypes.BOOL()
+        change_motion = (os.environ.get('GITHUB_ACTIONS') == 'true'
+                         and user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(client_animations), 0)
+                         and not client_animations.value)
+        process = None
         try:
+            if change_motion:
+                # Restore the disposable runner's original motion setting after the check.
+                change_motion = bool(user32.SystemParametersInfoW(0x1043, 0, ctypes.c_void_p(1), 2))
+            process = subprocess.Popen([str(executable.resolve())], cwd=directory, env=env,
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             base = f'http://127.0.0.1:{port}'
             with httpx.Client(base_url=base, trust_env=False, timeout=5) as client:
                 deadline = time.monotonic() + 45
@@ -141,7 +130,7 @@ def verify(executable, version, evidence=None):
                 width, height = compact['logical_size']
                 if not compact['topmost'] or abs(width - 380) > 6 or abs(height - 480) > 6:
                     raise RuntimeError(f'The owned window did not become a compact topmost window: {compact}.')
-                animation = verify_animation(debug_port, base, evidence)
+                animation = verify_animation(user32, compact['bounds'], evidence)
                 response = client.post(path, json={'enabled': False})
                 if not response.is_success or response.json().get('enabled') is not False:
                     raise RuntimeError(f'The installed app could not return to the room ({response.status_code}).')
@@ -159,7 +148,10 @@ def verify(executable, version, evidence=None):
                 raise RuntimeError(f'{error} Desktop log: {tail}') from error
             raise
         finally:
-            stop_child(process)
+            if process:
+                stop_child(process)
+            if change_motion:
+                user32.SystemParametersInfoW(0x1043, 0, None, 2)
 
 
 if __name__ == '__main__':

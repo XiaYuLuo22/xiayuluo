@@ -24,7 +24,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install pinned app dependencies
-        run: python -m pip install -c requirements.lock -e ".[app,desktop,control,voice,build,test,browser]"
+        run: python -m pip install -c requirements.lock -e ".[app,desktop,control,voice,build,test]"
       - name: Verify pinned frontend assets
         run: python tools/run_ci_command.py --annotation-title 'Pinned frontend assets' python tools/vendor_frontend.py --check
       - name: Validate backend and desktop lifecycle
@@ -49,43 +49,55 @@ jobs:
       - name: Install and verify the test installer
         shell: pwsh
         run: |
-          $installer = (Get-Item 'dist/desktop/Xiayuluo-Setup.exe').FullName
-          $target = Join-Path $env:RUNNER_TEMP 'Xiayuluo test installation'
-          $process = Start-Process -FilePath $installer -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS', "/DIR=`"$target`"") -Wait -PassThru
-          if ($process.ExitCode -ne 0) { throw "Test installer returned $($process.ExitCode)" }
-          $app = Join-Path $target 'Xiayuluo.exe'
-          $version = python -c 'from assistant import __version__; print(__version__)'
-          $smoke = python -c 'import json, sys; from tools.smoke_windows_app import smoke; print(json.dumps(smoke([sys.argv[1]], sys.argv[2])))' $app $version
-          if ($LASTEXITCODE -ne 0) { throw 'Installed executable failed its startup check.' }
-          $petAssets = ($smoke | ConvertFrom-Json -AsHashtable).desktop_pet_assets_sha256
-          $petFiles = @('index.js', 'pose-worker.js', 'renderer.js', 'pose.wasm', 'arch-chan-texture.png', 'arch-chan.webp', 'ARCH-CHAN-LICENSE.txt', 'RUNTIME-LICENSES.txt')
-          if ($null -eq $petAssets -or $petAssets.Count -ne $petFiles.Count) { throw 'Installed desktop pet assets are incomplete.' }
-          foreach ($name in $petFiles) {
-            $sourceHash = (Get-FileHash -Algorithm SHA256 "assistant/static/pet/$name").Hash.ToLowerInvariant()
-            if ($petAssets[$name] -ne $sourceHash) { throw "Installed desktop pet asset did not match the source: $name" }
+          try {
+            $installer = (Get-Item 'dist/desktop/Xiayuluo-Setup.exe').FullName
+            $target = Join-Path $env:RUNNER_TEMP 'Xiayuluo test installation'
+            $process = Start-Process -FilePath $installer -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS', "/DIR=`"$target`"") -Wait -PassThru
+            if ($process.ExitCode -ne 0) { throw "Test installer returned $($process.ExitCode)" }
+            $app = Join-Path $target 'Xiayuluo.exe'
+            $version = python -c 'from assistant import __version__; print(__version__)'
+            $smoke = python tools/run_ci_command.py --annotation-title 'Installed backend verification' python -c 'import json, sys; from tools.smoke_windows_app import smoke; print(json.dumps(smoke([sys.argv[1]], sys.argv[2])))' $app $version
+            if ($LASTEXITCODE -ne 0) {
+              $smoke | Write-Output
+              throw 'Installed executable failed its startup check.'
+            }
+            $petAssets = ($smoke | ConvertFrom-Json -AsHashtable).desktop_pet_assets_sha256
+            $petFiles = @('index.js', 'pose-worker.js', 'renderer.js', 'pose.wasm', 'arch-chan-texture.png', 'arch-chan.webp', 'ARCH-CHAN-LICENSE.txt', 'RUNTIME-LICENSES.txt')
+            if ($null -eq $petAssets -or $petAssets.Count -ne $petFiles.Count) { throw 'Installed desktop pet assets are incomplete.' }
+            foreach ($name in $petFiles) {
+              $sourceHash = (Get-FileHash -Algorithm SHA256 "assistant/static/pet/$name").Hash.ToLowerInvariant()
+              if ($petAssets[$name] -ne $sourceHash) { throw "Installed desktop pet asset did not match the source: $name" }
+            }
+            $nativePet = python tools/run_ci_command.py --annotation-title 'Installed Live2D verification' python -m tools.smoke_windows_pet $app $version --evidence 'dist/desktop'
+            if ($LASTEXITCODE -ne 0) {
+              $nativePet | Write-Output
+              throw 'Installed desktop pet failed its native window check.'
+            }
+            $setupSignature = (Get-AuthenticodeSignature $installer).Status.ToString()
+            $appSignature = (Get-AuthenticodeSignature $app).Status.ToString()
+            $testSignatureStates = @('Valid', 'NotSigned')
+            if ($setupSignature -notin $testSignatureStates -or $appSignature -notin $testSignatureStates) {
+              throw "Authenticode verification failed: installer=$setupSignature app=$appSignature"
+            }
+            Copy-Item 'windows-tests.xml' 'dist/desktop/windows-tests.xml'
+            Copy-Item 'windows-command-verification.json' 'dist/desktop/windows-command-verification.json'
+            $verification = @{
+              version = $version
+              channel = 'test'
+              installer_sha256 = (Get-FileHash -Algorithm SHA256 $installer).Hash.ToLowerInvariant()
+              installer_authenticode = $setupSignature
+              executable_authenticode = $appSignature
+              installed_backend = 'passed'
+              desktop_pet_assets_sha256 = $petAssets
+              native_pet = ($nativePet | ConvertFrom-Json -AsHashtable)
+            }
+            $verification | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 'dist/desktop/windows-test-verification.json'
+            Write-Output "::notice title=Windows test verification::$($verification | ConvertTo-Json -Depth 4 -Compress)"
+          } catch {
+            $reason = $_.Exception.Message.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            Write-Output "::error title=Windows installer verification::$reason"
+            throw
           }
-          $nativePet = python tools/run_ci_command.py --annotation-title 'Installed Live2D verification' python -m tools.smoke_windows_pet $app $version --evidence 'dist/desktop'
-          if ($LASTEXITCODE -ne 0) { throw 'Installed desktop pet failed its native window check.' }
-          $setupSignature = (Get-AuthenticodeSignature $installer).Status.ToString()
-          $appSignature = (Get-AuthenticodeSignature $app).Status.ToString()
-          $testSignatureStates = @('Valid', 'NotSigned')
-          if ($setupSignature -notin $testSignatureStates -or $appSignature -notin $testSignatureStates) {
-            throw "Authenticode verification failed: installer=$setupSignature app=$appSignature"
-          }
-          Copy-Item 'windows-tests.xml' 'dist/desktop/windows-tests.xml'
-          Copy-Item 'windows-command-verification.json' 'dist/desktop/windows-command-verification.json'
-          $verification = @{
-            version = $version
-            channel = 'test'
-            installer_sha256 = (Get-FileHash -Algorithm SHA256 $installer).Hash.ToLowerInvariant()
-            installer_authenticode = $setupSignature
-            executable_authenticode = $appSignature
-            installed_backend = 'passed'
-            desktop_pet_assets_sha256 = $petAssets
-            native_pet = ($nativePet | ConvertFrom-Json -AsHashtable)
-          }
-          $verification | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 'dist/desktop/windows-test-verification.json'
-          Write-Output "::notice title=Windows test verification::$($verification | ConvertTo-Json -Depth 4 -Compress)"
       - uses: actions/upload-artifact@v4
         with:
           name: Xiayuluo-Windows-test
