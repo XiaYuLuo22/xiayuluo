@@ -108,9 +108,11 @@ def test_chat_mouse_auto_executes_one_real_action_and_only_reports_result(client
 
 
 @pytest.mark.parametrize('message', ['回到桌面', '请帮我显示桌面'])
-def test_desktop_goal_routes_to_one_fresh_visual_plan(client_factory, message):
+@pytest.mark.parametrize('desktop_visible', [True, False])
+def test_desktop_goal_routes_to_one_fresh_visual_plan(client_factory, message, desktop_visible):
     client, records = client_factory(approval_mode='auto')
     driver = ready_desktop(client)
+    client.app.state.desktop.wait_for_windows_desktop = lambda: desktop_visible
     enable(client)
     calls = stub_plan(client)
     session = client.post('/api/sessions').json()['id']
@@ -120,7 +122,24 @@ def test_desktop_goal_routes_to_one_fresh_visual_plan(client_factory, message):
     assert driver.clicks == [(30, 40, 'left')]
     timing = next(packet['timing'] for packet in result if packet.get('timing', {}).get('stage') == 'tool')
     assert timing['outcome'] == 'completed' and timing['name'] == 'desktop_mouse' and timing['elapsed_ms'] >= 0
+    evidence = next(packet['task_result'] for packet in result if 'task_result' in packet)
+    assert evidence['state'] == ('verified' if desktop_visible else 'unverified')
+    assert ('未能确认' in evidence['message']) is not desktop_visible
     assert not records and not client.app.state.desktop.snapshots
+
+
+def test_desktop_command_without_turn_grant_never_falls_through_to_chat(client_factory):
+    client, records = client_factory(approval_mode='auto')
+    driver = ready_desktop(client)
+    enable(client)
+    calls = stub_plan(client)
+    session = client.post('/api/sessions').json()['id']
+    response = chat(client, session, message='回到桌面', mouse_control=False)
+    assert response.status_code == 409 and '未执行' in response.json()['detail']
+    response = chat(client, session, message='如何回到桌面？', mouse_only=True)
+    assert response.status_code == 422
+    assert not records and not calls and not driver.clicks
+    assert client.get(f'/api/sessions/{session}').json()['messages'] == []
 
 
 def test_desktop_goal_without_visible_entry_reports_noop_not_false_success(client_factory):

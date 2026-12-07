@@ -99,6 +99,32 @@ def test_completed_local_turn_offers_one_text_opportunity_and_never_self_requeue
     assert len(client.get(f'/api/sessions/{session}').json()['messages']) == 2
 
 
+def test_notice_reply_uses_only_its_recent_context_and_cannot_grant_tools(client_factory):
+    client, records = client_factory(approval_mode='auto')
+    observer, now = native(client)
+
+    async def plan_conversation(messages, provider, transport=None):
+        return {'kind': 'question', 'message': '你想先检查窗口还是语音？'}
+
+    observer.planner.plan_conversation = plan_conversation
+    client.post('/api/proactive', json={'enabled': True})
+    first = client.post('/api/sessions').json()['id']
+    other = client.post('/api/sessions').json()['id']
+    events(client.post('/api/chat', json={'session_id': first, 'message': '帮我理一下检查顺序'}))
+    now[0] = 3
+    notice = client.portal.call(observer.tick)
+    body = {'session_id': first, 'message': '先检查语音。', 'reply_to_notice': notice['id']}
+    assert client.post('/api/chat', json={**body, 'session_id': other}).status_code == 409
+    assert client.post('/api/chat', json={**body, 'mouse_control': True}).status_code == 403
+    assert client.post('/api/chat', json={**body, 'mode': 'codex'}).status_code == 403
+    assert client.get(f'/api/sessions/{other}').json()['messages'] == []
+    assert events(client.post('/api/chat', json=body))[-1]['type'] == 'done'
+    model = records[-1]
+    assert notice['message'] in model['messages'][0]['content']
+    assert not model.get('tools')
+    assert all(notice['message'] not in item['content'] for item in client.get(f'/api/sessions/{first}').json()['messages'])
+
+
 def test_enabling_in_existing_chat_offers_one_opportunity_without_auto_creation(client_factory):
     client, _ = client_factory()
     observer, _ = native(client)

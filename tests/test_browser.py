@@ -135,10 +135,10 @@ def test_room_opens_without_chat_composer_and_returns_to_the_same_conversation(r
     playwright_api.expect(page.locator('[data-view="home"]')).to_have_attribute('aria-current', 'page')
     artwork = page.locator('#pet-character img')
     playwright_api.expect(artwork).to_have_js_property('naturalWidth', 560)
-    playwright_api.expect(artwork).to_have_attribute('alt', '手绘糯米小狗 Wanko')
+    playwright_api.expect(artwork).to_have_attribute('alt', 'Arch-chan 桌宠')
     playwright_api.expect(page.locator('#desktop-pet-toggle')).to_be_hidden()
-    page.get_by_role('button', name='摸摸糯米小狗').press('Enter')
-    playwright_api.expect(page.locator('#pet-reaction')).to_have_text('汪！')
+    page.get_by_role('button', name='和桌宠打招呼').press('Enter')
+    playwright_api.expect(page.locator('#pet-reaction')).to_have_text('嗨。')
     assert not app.state.model_requests
     page.set_viewport_size({'width': 390, 'height': 844})
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
@@ -174,15 +174,91 @@ def test_desktop_pet_shortcuts_restore_room_and_keep_chat_draft(room_page, brows
     playwright_api.expect(switch).to_have_text('回到房间')
     page.set_viewport_size({'width': 365, 'height': 420})
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+    assert page.locator('.room-shortcuts').evaluate('(tiles) => tiles.getBoundingClientRect().bottom <= innerHeight')
     playwright_api.expect(page.locator('.topbar')).to_be_hidden()
     playwright_api.expect(page.locator('#room-voice-action')).to_be_visible()
-    page.get_by_role('button', name='摸摸糯米小狗').click()
-    playwright_api.expect(page.locator('#pet-reaction')).to_have_text('汪！')
+    page.get_by_role('button', name='和桌宠打招呼').click()
+    playwright_api.expect(page.locator('#pet-reaction')).to_have_text('嗨。')
     page.locator('#room-chat').click()
     playwright_api.expect(page.locator('#prompt')).to_have_value('桌宠里的原草稿')
     playwright_api.expect(page.locator('.topbar')).to_be_visible()
     assert changes == [True, False]
     assert not app.state.model_requests
+
+
+def test_room_command_requires_mouse_grant_and_tracks_confirmation(room_page, browser_app):
+    page = room_page
+    _, app = browser_app
+    calls = []
+
+    async def plan(text, snapshot, provider, transport=None):
+        calls.append((text, provider))
+        return {'action': 'click', 'x': 30, 'y': 40, 'scroll': 0, 'message': '定位到测试入口',
+                'width': snapshot['width'], 'height': snapshot['height']}
+
+    app.state.mouse_planner.plan = plan
+    app.state.desktop.wait_for_windows_desktop = lambda: True
+    page.keyboard.press('Control+j')
+    dialog = page.locator('#command-dialog')
+    playwright_api.expect(dialog).to_be_visible()
+    page.locator('#command-desktop').click()
+    playwright_api.expect(page.locator('#command-prompt')).to_have_value('回到桌面')
+    playwright_api.expect(page.locator('#command-send')).to_be_disabled()
+    assert not calls and not app.state.memory.sessions()
+    page.locator('#command-mouse-control').click()
+    playwright_api.expect(page.locator('#command-send')).to_be_enabled()
+    page.locator('#command-prompt').dispatch_event('keydown', {'key': 'Enter', 'isComposing': True, 'bubbles': True})
+    playwright_api.expect(dialog).to_be_visible()
+    page.locator('#command-form').evaluate('(form) => { form.requestSubmit(); form.requestSubmit(); }')
+    playwright_api.expect(dialog).to_be_hidden()
+    playwright_api.expect(page.locator('#view-home')).to_be_visible()
+    playwright_api.expect(page.locator('#room-command-state')).to_have_text('待确认')
+    assert calls == [('回到桌面', 'api')] and not app.state.desktop.driver.clicks
+    page.locator('#room-command-history').click()
+    playwright_api.expect(page.locator('#prompt')).to_be_enabled()
+    page.get_by_role('button', name='查看并确认', exact=True).click()
+    page.locator('#approve-action').click()
+    playwright_api.expect(page.locator('#messages')).to_contain_text('Windows 已确认桌面在前台')
+    page.locator('#brand-home').click()
+    playwright_api.expect(page.locator('#room-command-state')).to_have_text('已完成')
+    playwright_api.expect(page.locator('#room-command-tool')).to_contain_text('鼠标操作')
+    assert app.state.desktop.driver.clicks == [(30, 40, 'left')]
+    assert not app.state.model_requests and len(app.state.memory.sessions()) == 1
+
+
+def test_goal_question_surfaces_in_room_and_reply_preserves_a_draft(room_page, browser_app):
+    page = room_page
+    _, app = browser_app
+    app.state.presentation = 'desktop'
+    app.state.native_window_open = True
+    app.state.autonomy_planner.available = lambda: (True, 'fixture')
+
+    async def plan(goal, event):
+        return {'kind': 'ask', 'message': '你想先检查语音还是窗口？', 'step': None}
+
+    app.state.autonomy.planner = plan
+    page.reload()
+    page.locator('#room-chat').click()
+    page.locator('#prompt').fill('先检查语音。')
+    page.locator('#brand-home').click()
+    page.locator('#room-command').click()
+    page.locator('#command-autonomy').click()
+    page.get_by_role('switch', name='开启本机主动决策').check()
+    page.locator('#autonomy-goal').fill('核对 Windows 测试步骤')
+    page.locator('#autonomy-criteria').fill('确认检查顺序')
+    page.locator('#autonomy-goal-save').click()
+    playwright_api.expect(page.locator('#autonomy-result')).to_contain_text('你想先检查语音还是窗口？')
+    page.locator('#brand-home').click()
+    notice = page.locator('#assistant-notices [data-source="autonomy"]')
+    playwright_api.expect(notice).to_contain_text('你想先检查语音还是窗口？')
+    notice.get_by_role('button', name='回应提问').click()
+    playwright_api.expect(page.locator('#prompt')).to_have_value('先检查语音。')
+    playwright_api.expect(page.locator('#notice-reply')).to_contain_text('你想先检查语音还是窗口？')
+    assert not app.state.model_requests
+    page.locator('#prompt').press('Enter')
+    playwright_api.expect(page.locator('#notice-reply')).to_be_hidden()
+    request = json.loads(app.state.model_requests[-1].content)
+    assert not request.get('tools') and '你想先检查语音还是窗口？' in request['messages'][0]['content']
 
 
 def test_live2d_pet_draws_and_reacts_offline_with_no_chat_request(browser_app):
@@ -198,7 +274,7 @@ def test_live2d_pet_draws_and_reacts_offline_with_no_chat_request(browser_app):
                 if (pose[0] < -0.4) observed.testGaze = 'left';
                 if (pose[2] < 0.5) observed.testBlink = 'closed';
                 if (pose[4] > 0.3) observed.testDelight = 'active';
-                if (JSON.stringify(pose) === '[0,0,1,0.25,0,0]') observed.testMotion = 'reduced';
+                if (JSON.stringify(pose) === '[0,0,1,0.25,0,0,0]') observed.testMotion = 'reduced';
                 return post.call(this, pose, ...rest);
             };
         }''')
@@ -206,7 +282,7 @@ def test_live2d_pet_draws_and_reacts_offline_with_no_chat_request(browser_app):
         pet.hover(position={'x': 55, 'y': 170})
         playwright_api.expect(pet).to_have_attribute('data-test-gaze', 'left')
         pet.press('Enter')
-        playwright_api.expect(page.locator('#pet-reaction')).to_have_text('汪！')
+        playwright_api.expect(page.locator('#pet-reaction')).to_have_text('嗨。')
         playwright_api.expect(pet).to_have_attribute('data-test-delight', 'active')
         playwright_api.expect(pet).to_have_attribute('data-test-blink', 'closed')
         page.emulate_media(reduced_motion='reduce')
@@ -217,7 +293,7 @@ def test_live2d_pet_draws_and_reacts_offline_with_no_chat_request(browser_app):
         playwright_api.expect(pet).to_have_attribute('data-animated', 'false')
         playwright_api.expect(pet.locator('img')).to_be_visible()
         pet.press('Enter')
-        playwright_api.expect(page.locator('#pet-reaction')).to_have_text('汪！')
+        playwright_api.expect(page.locator('#pet-reaction')).to_have_text('嗨。')
         assert not app.state.model_requests
 
 

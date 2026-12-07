@@ -50,14 +50,18 @@ def test_explicit_goal_produces_read_only_decision_without_actions_or_memory(cli
     assert client.post('/api/autonomy', json={'enabled': True}).json()['enabled']
     goal = client.post('/api/autonomy/goals', json={'goal': '检查我的计划', 'success_criteria': '我确认建议有帮助'})
     assert goal.status_code == 200 and goal.json()['goal']['execution_permitted'] is False
-    decision = client.post('/api/autonomy/decide', json={}).json()['last_decision']
+    status = client.post('/api/autonomy/decide', json={}).json()
+    decision = status['last_decision']
     assert decision['kind'] == 'ask' and not decision['execution_permitted']
+    assert status['question']['message'] == decision['message']
+    assert client.get('/api/autonomy').json()['question']['id'] == status['question']['id']
     assert decision['completion_verified'] is False
     assert not client.app.state.actions.items
     assert client.get('/api/sessions').json() == before
     assert not network
     stopped = client.post('/api/autonomy', json={'enabled': False})
     assert stopped.status_code == 200 and not stopped.json()['enabled']
+    assert stopped.json()['question'] is None
 
 
 @pytest.mark.parametrize('path,body', [

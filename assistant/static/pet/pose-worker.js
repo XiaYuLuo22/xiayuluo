@@ -14,8 +14,9 @@ self.addEventListener('message', (event) => {
   try {
     const count = pose.pet_frame(...event.data);
     if (!count) throw new Error('The Live2D pose produced no geometry.');
-    const data = new Float32Array(pose.memory.buffer, pose.pet_vertices(), count).slice();
-    self.postMessage({ data }, [data.buffer]);
+    const vertices = new Float32Array(pose.memory.buffer, pose.pet_vertices(), count).slice();
+    const draws = new Uint32Array(pose.memory.buffer, pose.pet_draws(), pose.pet_draw_length()).slice();
+    self.postMessage({ vertices, draws }, [vertices.buffer, draws.buffer]);
   } catch {
     self.postMessage({ failed: true });
   }

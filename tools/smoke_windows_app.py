@@ -10,8 +10,8 @@ import time
 import httpx
 
 
-PET_FILES = ('index.js', 'pose-worker.js', 'renderer.js', 'pose.wasm', 'wanko-texture.png', 'wanko.webp',
-             'WANKO-LICENSE.txt', 'RUNTIME-LICENSES.txt')
+PET_FILES = ('index.js', 'pose-worker.js', 'renderer.js', 'pose.wasm', 'arch-chan-texture.png', 'arch-chan.webp',
+             'ARCH-CHAN-LICENSE.txt', 'RUNTIME-LICENSES.txt')
 
 
 def reserve_port():

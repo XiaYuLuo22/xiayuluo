@@ -4,8 +4,9 @@ const pet = document.querySelector('#pet-character');
 const room = document.querySelector('#room-stage');
 const canvas = pet.querySelector('canvas');
 const reaction = document.querySelector('#pet-reaction');
+const hint = document.querySelector('#pet-hint');
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
-const greetings = ['汪！', '蹭蹭～', '再摸一下？'];
+const greetings = ['嗨。', '我在。', '嗯？'];
 let greeting = 0;
 let pettedAt = -Infinity;
 let reactionTimer;
@@ -56,12 +57,13 @@ function animate() {
   const breath = (1 - Math.cos(life * 1.65)) / 2;
   const touched = Math.max(0, 1 - (now - pettedAt) / 930);
   const delight = Math.sin(Math.PI * (1 - touched)) * Math.sqrt(touched);
-  const bob = delight * Math.cos((1 - touched) * 7);
+  const hair = Math.sin(life * 2.1) * 0.21 + (aim.x - gaze.x) * 0.55;
+  const mouth = room.dataset.speaking === 'true' ? 0.08 + 0.18 * Math.abs(Math.sin(life * 13) * Math.cos(life * 8)) : 0;
   pending = true;
   pendingReducedMotion = reducedMotion.matches;
   worker.postMessage(pendingReducedMotion
-    ? [0, 0, 1, 0.25, 0, 0]
-    : [gaze.x, gaze.y, eyes, breath, delight, bob]);
+    ? [0, 0, 1, 0.25, 0, 0, 0]
+    : [gaze.x, gaze.y, eyes, breath, delight, hair, mouth]);
 }
 
 function updateActivity() {
@@ -78,6 +80,7 @@ function showPoster() {
   worker?.terminate();
   canvas.hidden = true;
   pet.dataset.animated = 'false';
+  hint.textContent = '动效暂不可用';
 }
 
 new IntersectionObserver(([entry]) => {
@@ -91,7 +94,7 @@ canvas.addEventListener('webglcontextlost', showPoster, { once: true });
 
 async function start() {
   const texture = new Image();
-  texture.src = new URL('./wanko-texture.png', import.meta.url);
+  texture.src = new URL('./arch-chan-texture.png', import.meta.url);
   await texture.decode();
   draw = createRenderer(canvas, texture);
 
@@ -107,7 +110,8 @@ async function start() {
     pending = false;
     if (!ready || !visible || document.hidden) return;
     if (pendingReducedMotion !== reducedMotion.matches) return animate();
-    draw(frame.data);
+    try { draw(frame.vertices, frame.draws); }
+    catch { return showPoster(); }
     canvas.hidden = false;
     pet.dataset.animated = 'true';
   });

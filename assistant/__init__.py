@@ -1,3 +1,3 @@
 """XiaYuLuo local assistant."""
 
-__version__ = "0.1.25"
+__version__ = "0.1.26"

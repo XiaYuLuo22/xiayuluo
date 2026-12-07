@@ -30,22 +30,22 @@
     {
       "path": "assistant/static/pet/pose.wasm",
       "source": "tools/pet-runtime/Cargo.lock",
-      "sha256": "e5ba025f4278ad1f1859b278871a4b59c15fcb26352ede08dfd8280566704df7"
+      "sha256": "5b73fda6ed9ed685db2573ed32c69ecfb9fefe17696df0dff6482a4253ab5f18"
     },
     {
-      "path": "assistant/static/pet/wanko-texture.png",
-      "source": "https://github.com/Live2D/CubismWebSamples/blob/5-r.5/Samples/Resources/Wanko/Wanko.1024/texture_00.png",
-      "sha256": "ac8b02a0f259dcf03ca46960baaea3d340298cd8c606ea3a1b3d95a77a94ea3b"
+      "path": "assistant/static/pet/arch-chan-texture.png",
+      "source": "https://github.com/Speykious/arch-chan/blob/ed43dcf7e88d56f79d2e42fecb084bf6923f44e0/Live2D/Arch%20Chan%20Model0.2048/texture_00.png",
+      "sha256": "83ada01290c90713c7b6eb7f038f513756acb7156282aeeb6e997f565dfbc246"
     },
     {
-      "path": "assistant/static/pet/wanko.webp",
-      "source": "Neutral frame of the bundled Wanko model",
-      "sha256": "bf2ceb54f74d609cbebd419f4205fdfadb363f22552ed37e0f89b4d1dfc37496"
+      "path": "assistant/static/pet/arch-chan.webp",
+      "source": "Neutral frame of the bundled Arch-chan model",
+      "sha256": "07d720b1f3a52e4f3d700ce819a397af7d44ecc83e4e9932c6c93e37f811ca05"
     },
     {
-      "path": "assistant/static/pet/WANKO-LICENSE.txt",
-      "source": "https://www.live2d.com/eula/live2d-sample-model-terms_en.html",
-      "sha256": "381960b833271c715f33510ed27a8f5947d47d531833552b0ae3ae0b90d2f96d"
+      "path": "assistant/static/pet/ARCH-CHAN-LICENSE.txt",
+      "source": "https://github.com/Speykious/arch-chan/blob/ed43dcf7e88d56f79d2e42fecb084bf6923f44e0/LICENSE.md",
+      "sha256": "a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499"
     },
     {
       "path": "assistant/static/pet/RUNTIME-LICENSES.txt",
@@ -53,9 +53,9 @@
       "sha256": "6c53e5bf7c92f4e10f5fe642d66b3c2f9ea0d914e0e51736e56b4565d99dcd62"
     },
     {
-      "path": "tools/pet-runtime/Wanko.moc3",
-      "source": "https://github.com/Live2D/CubismWebSamples/blob/5-r.5/Samples/Resources/Wanko/Wanko.moc3",
-      "sha256": "ae474fc8f67aa7491ed39d76cfbeadf22bed1b40a7d57a7ed5fefe35107e83ad"
+      "path": "tools/pet-runtime/ArchChan.moc3",
+      "source": "https://github.com/Speykious/arch-chan/blob/ed43dcf7e88d56f79d2e42fecb084bf6923f44e0/Live2D/Arch%20Chan%20Model0.moc3",
+      "sha256": "edd79490147c4920d16dc7c80dffe3fc998db0e599c9024c884fd9d4e1041f9b"
     }
   ]
 }

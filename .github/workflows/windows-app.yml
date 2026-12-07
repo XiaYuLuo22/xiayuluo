@@ -24,7 +24,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install pinned app dependencies
-        run: python -m pip install -c requirements.lock -e ".[app,desktop,control,voice,build,test]"
+        run: python -m pip install -c requirements.lock -e ".[app,desktop,control,voice,build,test,browser]"
       - name: Verify pinned frontend assets
         run: python tools/vendor_frontend.py --check
       - name: Validate backend and desktop lifecycle
@@ -38,6 +38,8 @@ jobs:
         run: python tools/run_ci_command.py python -m pytest -q tests/test_control_dependencies.py tests/test_autonomy.py tests/test_autonomy_planner.py tests/test_visual_loop.py tests/test_visual_capture.py tests/test_visual_policy.py tests/test_control_runtime_api.py tests/test_speech_personalization.py
       - name: Validate event-driven initiative and current conversation grants
         run: python tools/run_ci_command.py python -m pytest -q tests/test_proactive_conversation.py tests/test_initiative_api.py
+      - name: Exercise the desktop command on the Windows runner
+        run: python tools/run_ci_command.py --annotation-title 'Windows desktop command' python -m tools.smoke_windows_commands windows-command-verification.json
       - name: Prepare official offline Chinese voice model
         run: python tools/prepare_voice_model.py
       - name: Validate online update startup and publication gates
@@ -56,13 +58,13 @@ jobs:
           $smoke = python -c 'import json, sys; from tools.smoke_windows_app import smoke; print(json.dumps(smoke([sys.argv[1]], sys.argv[2])))' $app $version
           if ($LASTEXITCODE -ne 0) { throw 'Installed executable failed its startup check.' }
           $petAssets = ($smoke | ConvertFrom-Json -AsHashtable).desktop_pet_assets_sha256
-          $petFiles = @('index.js', 'pose-worker.js', 'renderer.js', 'pose.wasm', 'wanko-texture.png', 'wanko.webp', 'WANKO-LICENSE.txt', 'RUNTIME-LICENSES.txt')
+          $petFiles = @('index.js', 'pose-worker.js', 'renderer.js', 'pose.wasm', 'arch-chan-texture.png', 'arch-chan.webp', 'ARCH-CHAN-LICENSE.txt', 'RUNTIME-LICENSES.txt')
           if ($null -eq $petAssets -or $petAssets.Count -ne $petFiles.Count) { throw 'Installed desktop pet assets are incomplete.' }
           foreach ($name in $petFiles) {
             $sourceHash = (Get-FileHash -Algorithm SHA256 "assistant/static/pet/$name").Hash.ToLowerInvariant()
             if ($petAssets[$name] -ne $sourceHash) { throw "Installed desktop pet asset did not match the source: $name" }
           }
-          $nativePet = python -m tools.smoke_windows_pet $app $version
+          $nativePet = python tools/run_ci_command.py --annotation-title 'Installed Live2D verification' python -m tools.smoke_windows_pet $app $version --evidence 'dist/desktop'
           if ($LASTEXITCODE -ne 0) { throw 'Installed desktop pet failed its native window check.' }
           $setupSignature = (Get-AuthenticodeSignature $installer).Status.ToString()
           $appSignature = (Get-AuthenticodeSignature $app).Status.ToString()
@@ -71,6 +73,7 @@ jobs:
             throw "Authenticode verification failed: installer=$setupSignature app=$appSignature"
           }
           Copy-Item 'windows-tests.xml' 'dist/desktop/windows-tests.xml'
+          Copy-Item 'windows-command-verification.json' 'dist/desktop/windows-command-verification.json'
           $verification = @{
             version = $version
             channel = 'test'
@@ -91,4 +94,6 @@ jobs:
             dist/desktop/Xiayuluo-Setup.exe
             dist/desktop/windows-test-verification.json
             dist/desktop/windows-tests.xml
+            dist/desktop/windows-command-verification.json
+            dist/desktop/windows-live2d.png
           if-no-files-found: error

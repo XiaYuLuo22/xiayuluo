@@ -15,9 +15,7 @@ Python 依赖通过 `pyproject.toml` 和 `requirements.lock` 管理，包括 Fas
 
 ## 桌宠模型
 
-Windows 桌宠使用 Live2D Inc. 的糯米小狗 Wankoromochi（Wanko）。模型和手绘纹理来自 Cubism Web Samples `5-r.5`，按原始角色的糯米主题呈现。Windows 包内的 `assistant/static/pet/WANKO-LICENSE.txt` 记录样例角色条款与 Free Material License Agreement。[模型来源](https://github.com/Live2D/CubismWebSamples/tree/5-r.5/Samples/Resources/Wanko) · [样例使用条款](https://www.live2d.com/eula/live2d-sample-model-terms_en.html)
-
-This content uses sample data owned and copyrighted by Live2D Inc. The sample data are utilized in accordance with terms and conditions set by Live2D Inc. This content itself is created at the author’s sole discretion.
+Windows 桌宠使用 Arch-chan 的 Live2D 模型和纹理。作者以 CC0 1.0 发布模型。源版本为 `ed43dcf7e88d56f79d2e42fecb084bf6923f44e0`，许可原文随安装包放在 `assistant/static/pet/ARCH-CHAN-LICENSE.txt`。[作者发布仓库](https://github.com/Speykious/arch-chan/tree/ed43dcf7e88d56f79d2e42fecb084bf6923f44e0)
 
 本地 WebAssembly 运行 Ayagami 的 `.moc3` 模型加载和变形代码。Ayagami 采用 MIT 或 Apache-2.0（本项目使用 MIT），锁定提交为 `b7bcb8cdedc2adc970ae88fdb6ef6bdbe038ca46`。依赖版本锁在 `tools/pet-runtime/Cargo.lock`，许可文本随 Windows 包放在 `assistant/static/pet/RUNTIME-LICENSES.txt`。WebAssembly 许可仅用于桌宠的本地 worker，界面通过 WebGL 绘制模型。运行时从本机静态目录读取所需文件。[Ayagami 源码](https://github.com/AyagamiDev/ayagami/tree/b7bcb8cdedc2adc970ae88fdb6ef6bdbe038ca46)
 
