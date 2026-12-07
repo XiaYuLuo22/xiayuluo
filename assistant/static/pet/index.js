@@ -4,18 +4,33 @@ const canvas = pet.querySelector('canvas');
 const reaction = document.querySelector('#pet-reaction');
 const hint = document.querySelector('#pet-hint');
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
-const idleMotion = 'mtn_01';
+const idleMotions = ['mtn_01', 'sample_01'];
 const reactions = [
   ['mtn_04', '嗨。'],
   ['mtn_02', '我在。'],
   ['mtn_03', '嗯？'],
   ['special_01', '送你一颗心。'],
+  ['special_02', '彩虹爱心！'],
+  ['special_03', '兔兔魔法！'],
 ];
+let nextIdle = 0;
 let nextReaction = 0;
 let pettedAt = -Infinity;
 let reactionTimer;
+let dragOrigin;
 
-pet.addEventListener('click', () => {
+pet.addEventListener('pointerdown', (event) => {
+  dragOrigin = undefined;
+  if (event.button === 0 && pet.classList.contains('pywebview-drag-region')) {
+    dragOrigin = { x: event.screenX, y: event.screenY };
+    pet.setPointerCapture(event.pointerId);
+  }
+});
+
+pet.addEventListener('click', (event) => {
+  const origin = dragOrigin;
+  dragOrigin = undefined;
+  if (event.detail && origin && Math.hypot(event.screenX - origin.x, event.screenY - origin.y) > 6) return;
   const now = performance.now();
   if (now - pettedAt < 250) return;
   pettedAt = now;
@@ -84,7 +99,8 @@ function animate() {
     } else {
       idleSeconds = speaking || renderer.motionPlaying ? 0 : idleSeconds + delta;
       if (idleSeconds >= 8) {
-        renderer.playMotion(idleMotion);
+        renderer.playMotion(idleMotions[nextIdle]);
+        nextIdle = (nextIdle + 1) % idleMotions.length;
         idleSeconds = 0;
       }
       renderer.draw(gaze.x, gaze.y, eyes, breath, delight, hair, mouth, delta);
@@ -131,7 +147,7 @@ canvas.addEventListener('webglcontextlost', showPoster, { once: true });
 
 async function start() {
   const { createRenderer } = await import('./renderer.js');
-  renderer = await createRenderer(canvas, [idleMotion, ...reactions.map(([motion]) => motion)]);
+  renderer = await createRenderer(canvas, [...idleMotions, ...reactions.map(([motion]) => motion)]);
   since = performance.now();
   updateActivity();
 }

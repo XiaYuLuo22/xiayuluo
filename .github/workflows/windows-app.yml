@@ -130,6 +130,7 @@ jobs:
             dist/desktop/windows-tests.xml
             dist/desktop/windows-command-verification.json
             dist/desktop/windows-live2d.png
+            dist/desktop/windows-pet-transparency.png
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
@@ -139,4 +140,5 @@ jobs:
             dist/desktop/windows-tests.xml
             dist/desktop/windows-command-verification.json
             dist/desktop/windows-live2d.png
+            dist/desktop/windows-pet-transparency.png
           if-no-files-found: error

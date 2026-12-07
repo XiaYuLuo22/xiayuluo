@@ -61,6 +61,7 @@ export async function createRenderer(canvas, motionNames = []) {
     try {
       const motion = CubismMotion.create(bytes, bytes.byteLength);
       motion.setEffectIds(blinkIds, lipIds);
+      motion.setIsLoop(false);
       motions.set(name, motion);
     } catch {
       // An unavailable gesture leaves gaze, blinking and speech animation usable.

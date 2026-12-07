@@ -176,23 +176,51 @@ def test_desktop_pet_shortcuts_restore_room_and_keep_chat_draft(room_page, brows
     switch.click()
     playwright_api.expect(switch).to_have_text('回到房间')
     page.set_viewport_size({'width': 365, 'height': 420})
-    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
-    assert page.locator('.room-shortcuts').evaluate('''(tiles) => {
-        const buttons = [...tiles.querySelectorAll('button')].map(button => button.getBoundingClientRect());
-        return buttons.length === 5 && buttons.every(button => button.top === buttons[0].top && button.bottom <= innerHeight);
+    assert page.evaluate('''() => {
+        const root = document.documentElement;
+        return root.scrollWidth <= innerWidth && root.scrollHeight <= innerHeight
+            && getComputedStyle(root).backgroundColor === 'rgba(0, 0, 0, 0)';
     }''')
-    assert page.locator('#pet-character').evaluate('''(character) => {
+    page.mouse.move(-5, -5)
+    playwright_api.expect(page.locator('#room-chat')).to_have_css('opacity', '0')
+    page.locator('#pet-character').press('Tab')
+    playwright_api.expect(page.locator('#room-command')).to_be_focused()
+    playwright_api.expect(page.locator('#room-chat')).to_have_css('opacity', '1')
+    assert page.locator('.room-shortcuts').evaluate('''(tiles) => {
+        const buttons = [...tiles.querySelectorAll('button'), document.querySelector('#desktop-pet-toggle')];
+        const bounds = buttons.map(button => button.getBoundingClientRect());
+        return bounds.length === 6 && new Set(bounds.map(box => box.top)).size >= 3
+            && bounds.filter(box => box.left < innerWidth / 2).length === 3
+            && bounds.every(box => box.left > 0 && box.right < innerWidth && box.top > 0 && box.bottom < innerHeight);
+    }''')
+    pet = page.locator('#pet-character')
+    assert pet.evaluate('''(character) => {
         const bounds = character.getBoundingClientRect();
         return bounds.height > bounds.width && bounds.top > 0 && bounds.bottom <= innerHeight;
     }''')
     playwright_api.expect(page.locator('.topbar')).to_be_hidden()
-    playwright_api.expect(page.locator('#room-voice-action')).to_be_visible()
-    page.get_by_role('button', name='和桌宠打招呼').click()
+    playwright_api.expect(page.locator('.room-stage-copy')).to_be_hidden()
+    stage_box = pet.bounding_box()
+    x, y = stage_box['x'] + stage_box['width'] / 2, stage_box['y'] + stage_box['height'] / 2
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(x - 35, y - 18, steps=5)
+    page.mouse.up()
+    playwright_api.expect(page.locator('#pet-reaction')).to_be_empty()
+    pet.click()
     playwright_api.expect(page.locator('#pet-reaction')).to_have_text('嗨。')
+    page.locator('#room-command').click()
+    playwright_api.expect(page.locator('#command-dialog')).to_be_visible()
+    playwright_api.expect(page.locator('.topbar')).to_be_visible()
+    page.keyboard.press('Escape')
+    playwright_api.expect(page.locator('#command-dialog')).to_be_hidden()
+    switch.click()
+    playwright_api.expect(switch).to_have_text('回到房间')
+    pet.hover()
     page.locator('#room-chat').click()
     playwright_api.expect(page.locator('#prompt')).to_have_value('桌宠里的原草稿')
     playwright_api.expect(page.locator('.topbar')).to_be_visible()
-    assert changes == [True, False]
+    assert changes == [True, False, True, False]
     assert not app.state.model_requests
 
 
@@ -293,6 +321,9 @@ def test_live2d_pet_draws_and_reacts_offline_with_no_chat_request(browser_app):
                 if (value('ParamArmLA01') > 8 && value('ParamArmRA01') > 8) observed.testArms = 'open';
                 if (Math.abs(value('ParamBodyAngleZ')) > 7) observed.testSway = 'active';
                 if (value('ParamWandInk') > 0.5) observed.testMagic = 'active';
+                if (value('ParamSphereOn') > 0.5) observed.testOrb = 'active';
+                if (value('ParamWandInkColorRainbow') > 5 && value('ParamWandInk') > 0.2) observed.testRainbow = 'active';
+                if (value('ParamRabbitLight') > 0.5) observed.testRabbit = 'active';
                 if (value('ParamA') > 0.06 && value('ParamEyeLSmile') === 0) observed.testMouth = 'speaking';
                 if (value('ParamAngleX') === 0 && value('ParamEyeLOpen') === 1 && value('ParamBreath') === 0.25
                     && value('ParamWandInk') === 0) {
@@ -310,6 +341,7 @@ def test_live2d_pet_draws_and_reacts_offline_with_no_chat_request(browser_app):
         page.locator('#room-stage').evaluate("(room) => room.dataset.speaking = 'false'")
         page.mouse.move(0, 0)
         playwright_api.expect(pet).to_have_attribute('data-test-idle', 'active', timeout=15000)
+        playwright_api.expect(pet).to_have_attribute('data-test-orb', 'active', timeout=18000)
         pet.press('Enter')
         playwright_api.expect(page.locator('#pet-reaction')).to_have_text('嗨。')
         playwright_api.expect(pet).to_have_attribute('data-test-hat', 'raised')
@@ -322,6 +354,12 @@ def test_live2d_pet_draws_and_reacts_offline_with_no_chat_request(browser_app):
         pet.press('Enter')
         playwright_api.expect(page.locator('#pet-reaction')).to_have_text('送你一颗心。')
         playwright_api.expect(pet).to_have_attribute('data-test-magic', 'active')
+        pet.press('Enter')
+        playwright_api.expect(page.locator('#pet-reaction')).to_have_text('彩虹爱心！')
+        playwright_api.expect(pet).to_have_attribute('data-test-rainbow', 'active', timeout=10000)
+        pet.press('Enter')
+        playwright_api.expect(page.locator('#pet-reaction')).to_have_text('兔兔魔法！')
+        playwright_api.expect(pet).to_have_attribute('data-test-rabbit', 'active', timeout=10000)
         page.emulate_media(reduced_motion='reduce')
         playwright_api.expect(pet).to_have_attribute('data-test-motion', 'reduced')
         playwright_api.expect(page.locator('#pet-hint')).to_have_text('点击打招呼')

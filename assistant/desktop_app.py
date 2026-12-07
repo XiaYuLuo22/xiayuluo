@@ -206,50 +206,116 @@ def update_location_safe(install_dir, config_file, settings):
         return False
 
 
+def set_pet_backdrop(form, compact, shadow):
+    import ctypes
+    from ctypes import wintypes
+
+    dwm = ctypes.WinDLL('dwmapi')
+    handle = form.Handle.ToInt64()
+    dwm.DwmExtendFrameIntoClientArea.argtypes = [wintypes.HWND, ctypes.c_void_p]
+    dwm.DwmSetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
+    if compact:
+        # Transparent WebView2 pixels are composed over the extended DWM frame.
+        # The corner, border and backdrop attributes are available on Windows 11.
+        attributes = ((33, 1), (34, 0xFFFFFFFE), (38, 1))
+    else:
+        form.update_title_bar_theme()
+        attributes = ((33, 0), (34, 0xFFFFFFFF))
+    for attribute, value in attributes:
+        setting = wintypes.DWORD(value)
+        dwm.DwmSetWindowAttribute(handle, attribute, ctypes.byref(setting), ctypes.sizeof(setting))
+    inset = -1 if compact else int(shadow)
+    margins = (ctypes.c_int * 4)(inset, inset, inset, inset)
+    if dwm.DwmExtendFrameIntoClientArea(handle, ctypes.byref(margins)) < 0:
+        raise OSError('Windows could not update the desktop pet backdrop.')
+
+
 def desktop_pet_controller(window):
     room_placement = None
+    pet_location = None
+    watching_theme = False
 
     async def set_mode(enabled):
         from System import Action
-        from System.Drawing import Point
-        from System.Windows.Forms import FormWindowState, Screen
+        from Microsoft.Win32 import SystemEvents
+        from System.Drawing import Color, Point
+        from System.Windows.Forms import FormBorderStyle, FormWindowState, MenuStrip, Screen
 
         form = window.native
         result = Future()
 
-        def restore(placement):
-            bounds, state, maximize_box, on_top = placement
+        def theme_changed(*_):
+            def refresh_backdrop():
+                if room_placement is not None:
+                    set_pet_backdrop(form, True, window.shadow)
+
+            if room_placement is not None:
+                with suppress(Exception):
+                    form.BeginInvoke(Action(refresh_backdrop))
+
+        def stop_watching_theme(*_):
+            SystemEvents.UserPreferenceChanged -= theme_changed
+
+        def restore(placement, compact=False):
+            bounds, state, maximize_box, on_top, style, background, web_background, menus = placement
             form.WindowState = FormWindowState.Normal
+            form.FormBorderStyle = style
+            form.BackColor = background
+            form.webview.DefaultBackgroundColor = web_background
+            for menu, visible in menus:
+                menu.Visible = visible
             form.MaximizeBox = maximize_box
             form.Bounds = bounds
             form.WindowState = state
             window.on_top = on_top
+            set_pet_backdrop(form, compact, window.shadow)
+            form.Invalidate(True)
 
         def apply():
-            nonlocal room_placement
+            nonlocal room_placement, pet_location, watching_theme
             if not result.set_running_or_notify_cancel():
                 return
             before = None
             try:
                 state = form.WindowState
                 bounds = form.Bounds if state == FormWindowState.Normal else form.RestoreBounds
-                before = bounds, state, form.MaximizeBox, window.on_top
+                menus = [(control, control.Visible) for control in form.Controls if isinstance(control, MenuStrip)]
+                before = (bounds, state, form.MaximizeBox, window.on_top, form.FormBorderStyle, form.BackColor,
+                          form.webview.DefaultBackgroundColor, menus)
                 if enabled:
-                    area = Screen.FromControl(form).WorkingArea
+                    screen = Screen.FromPoint(pet_location) if pet_location is not None else Screen.FromControl(form)
+                    area = screen.WorkingArea
                     form.WindowState = FormWindowState.Normal
                     form.MaximizeBox = False
+                    form.FormBorderStyle = getattr(FormBorderStyle, 'None')
+                    for menu, _ in menus:
+                        menu.Visible = False
+                    form.BackColor = Color.Black
+                    form.webview.DefaultBackgroundColor = Color.Transparent
                     window.resize(380, 480)
-                    form.Location = Point(max(area.Left, area.Right - form.Width - 16), area.Top + 16)
+                    x = pet_location.X if pet_location is not None else area.Right - form.Width - 16
+                    y = pet_location.Y if pet_location is not None else area.Top + 16
+                    form.Location = Point(max(area.Left, min(x, area.Right - form.Width)),
+                                          max(area.Top, min(y, area.Bottom - form.Height)))
                     window.on_top = True
+                    set_pet_backdrop(form, True, window.shadow)
+                    if not watching_theme:
+                        # pywebview reapplies its Mica backdrop after a Windows theme change.
+                        form.FormClosed += stop_watching_theme
+                        SystemEvents.UserPreferenceChanged += theme_changed
+                        watching_theme = True
+                    form.Invalidate(True)
                     room_placement = before
                 else:
+                    location = form.Location
                     restore(room_placement)
                     room_placement = None
+                    pet_location = location
                 result.set_result(None)
             except Exception as error:
                 if before is not None:
                     with suppress(Exception):
-                        restore(before)
+                        restore(before, compact=not enabled)
                 logging.getLogger(__name__).warning('Could not switch the desktop pet window', exc_info=True)
                 result.set_exception(error)
 

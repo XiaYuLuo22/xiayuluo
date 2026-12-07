@@ -809,10 +809,11 @@ let desktopPetTransition = null, desktopPetVersion = 0;
 function renderDesktopPet(info) {
   desktopPet = info || { available: false, enabled: false };
   document.body.classList.toggle('desktop-pet', desktopPet.enabled);
+  $('#pet-character').classList.toggle('pywebview-drag-region', desktopPet.enabled);
   const button = $('#desktop-pet-toggle');
   button.hidden = !desktopPet.available && !desktopPet.enabled;
   button.disabled = !desktopPet.available || !!desktopPetTransition;
-  button.title = desktopPet.enabled ? '恢复房间窗口' : '置顶小窗口，拖动标题栏可移动';
+  button.title = desktopPet.enabled ? '' : '置顶桌宠，拖动人物可移动';
   $('#desktop-pet-label').textContent = desktopPet.enabled ? '回到房间' : '桌宠模式';
 }
 async function setDesktopPet(enabled) {
@@ -828,7 +829,10 @@ async function setDesktopPet(enabled) {
     $('#desktop-pet-toggle').disabled = !desktopPet.available;
   }
 }
-$('#desktop-pet-toggle').addEventListener('click', guarded(() => setDesktopPet(!desktopPet.enabled)));
+$('#desktop-pet-toggle').addEventListener('click', guarded(async () => {
+  await setDesktopPet(!desktopPet.enabled);
+  if (desktopPet.enabled) $('#pet-character').focus({ preventScroll: true });
+}));
 
 async function refreshSettings() {
   await Promise.all([refreshTrainingProtection(), refreshCloudSync(), refreshLocalControls(), refreshVoiceInputs()]);
@@ -1007,9 +1011,10 @@ function renderCommandControls() {
     : '使用设置中的日常对话来源。';
   $('#command-prompt').placeholder = mouse ? '例如：回到桌面' : mode === 'codex' ? '描述当前工作区的编程任务' : '输入你想问的事';
 }
-function openCommand() {
+async function openCommand() {
   const dialog = $('#command-dialog');
   if (!state.token || dialog.open || document.querySelector('dialog[open]')) return;
+  if (desktopPet.enabled || desktopPetTransition) await setDesktopPet(false);
   renderCommandControls();
   dialog.showModal();
   $('#command-prompt').focus();
@@ -1027,7 +1032,7 @@ function renderRoomCommand() {
   history.textContent = roomCommand.label === '待确认' ? '查看并确认' : '查看会话';
   history.disabled = roomCommand.label === '待确认' && (state.busy || state.sending);
 }
-$('#room-command').addEventListener('click', openCommand);
+$('#room-command').addEventListener('click', guarded(openCommand));
 $('#command-mode').addEventListener('change', renderCommandControls);
 $('#command-desktop').addEventListener('click', () => {
   $('#command-mode').value = 'mouse';
@@ -1612,10 +1617,16 @@ document.querySelectorAll('[data-suggestion]').forEach((node) => node.addEventLi
   setMode(node.dataset.mode || 'chat'); $('#prompt').value = node.dataset.suggestion; $('#prompt').focus();
 }));
 document.addEventListener('keydown', (event) => {
-  if (!(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey || event.isComposing) return;
+  if (event.isComposing) return;
+  if (event.key === 'Escape' && desktopPet.enabled && !document.querySelector('dialog[open]')) {
+    event.preventDefault();
+    void guarded(() => setDesktopPet(false))();
+    return;
+  }
+  if (!(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey) return;
   const key = event.key.toLowerCase();
   if (key === 'k' && !document.querySelector('dialog[open]')) { event.preventDefault(); void guarded(newChat)(); }
-  if (key === 'j') { event.preventDefault(); openCommand(); }
+  if (key === 'j') { event.preventDefault(); void guarded(openCommand)(); }
 });
 $('#refresh-status').addEventListener('click', guarded(refreshStatus));
 $('#refresh-status').addEventListener('click', () => void refreshProactive());
