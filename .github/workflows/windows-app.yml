@@ -54,7 +54,7 @@ jobs:
           try {
             $installer = (Get-Item 'dist/desktop/Xiayuluo-Setup.exe').FullName
             $target = Join-Path $env:RUNNER_TEMP 'Xiayuluo test installation'
-            $process = Start-Process -FilePath $installer -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS', "/DIR=`"$target`"") -Wait -PassThru
+            $process = Start-Process -FilePath $installer -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/TASKS=desktopicon', "/DIR=`"$target`"") -Wait -PassThru
             if ($process.ExitCode -ne 0) { throw "Test installer returned $($process.ExitCode)" }
             $app = Join-Path $target 'Xiayuluo.exe'
             $version = python -c 'from assistant import __version__; print(__version__)'
@@ -69,6 +69,21 @@ jobs:
             foreach ($name in $petFiles) {
               $sourceHash = (Get-FileHash -Algorithm SHA256 "assistant/static/pet/$name").Hash.ToLowerInvariant()
               if ($petAssets[$name] -ne $sourceHash) { throw "Installed desktop pet asset did not match the source: $name" }
+            }
+            $icon = Join-Path $target 'mao.ico'
+            $iconHash = (Get-FileHash -Algorithm SHA256 $icon).Hash.ToLowerInvariant()
+            if ($iconHash -ne $petAssets['mao.ico']) { throw 'The installed shortcut icon differs from the bundled Mao icon.' }
+            $shortcuts = @{}
+            $shell = New-Object -ComObject WScript.Shell
+            foreach ($location in @('DesktopDirectory', 'Programs')) {
+              $path = Join-Path ([Environment]::GetFolderPath($location)) '夏鱼洛.lnk'
+              if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing installed shortcut in $location." }
+              $link = $shell.CreateShortcut($path)
+              $iconLocation = $link.IconLocation -split ',\s*'
+              if ($link.TargetPath -ne $app -or $iconLocation.Count -ne 2 -or $iconLocation[0].Trim('"') -ne $icon -or $iconLocation[1] -ne '0') {
+                throw "The shortcut in $location does not point to the installed app and Mao icon."
+              }
+              $shortcuts[$location] = 'passed'
             }
             $nativePet = python tools/run_ci_command.py --annotation-title 'Installed Live2D verification' python -m tools.smoke_windows_pet $app $version --evidence 'dist/desktop'
             if ($LASTEXITCODE -ne 0) {
@@ -91,6 +106,8 @@ jobs:
               executable_authenticode = $appSignature
               installed_backend = 'passed'
               desktop_pet_assets_sha256 = $petAssets
+              shortcut_icon_sha256 = $iconHash
+              shortcuts = $shortcuts
               native_pet = ($nativePet | ConvertFrom-Json -AsHashtable)
             }
             $verification | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 'dist/desktop/windows-test-verification.json'

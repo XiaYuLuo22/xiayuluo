@@ -135,7 +135,10 @@ def test_room_opens_without_chat_composer_and_returns_to_the_same_conversation(r
     playwright_api.expect(page.locator('[data-view="home"]')).to_have_attribute('aria-current', 'page')
     artwork = page.locator('#pet-character img')
     playwright_api.expect(artwork).to_have_js_property('naturalWidth', 560)
+    playwright_api.expect(artwork).to_have_js_property('naturalHeight', 700)
     playwright_api.expect(artwork).to_have_attribute('alt', 'Mao 桌宠')
+    shortcuts = page.get_by_role('group', name='房间快捷操作')
+    playwright_api.expect(shortcuts.locator('button')).to_have_count(5)
     playwright_api.expect(page.locator('#desktop-pet-toggle')).to_be_hidden()
     page.get_by_role('button', name='和桌宠打招呼').press('Enter')
     playwright_api.expect(page.locator('#pet-reaction')).to_have_text('嗨。')
@@ -174,7 +177,14 @@ def test_desktop_pet_shortcuts_restore_room_and_keep_chat_draft(room_page, brows
     playwright_api.expect(switch).to_have_text('回到房间')
     page.set_viewport_size({'width': 365, 'height': 420})
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
-    assert page.locator('.room-shortcuts').evaluate('(tiles) => tiles.getBoundingClientRect().bottom <= innerHeight')
+    assert page.locator('.room-shortcuts').evaluate('''(tiles) => {
+        const buttons = [...tiles.querySelectorAll('button')].map(button => button.getBoundingClientRect());
+        return buttons.length === 5 && buttons.every(button => button.top === buttons[0].top && button.bottom <= innerHeight);
+    }''')
+    assert page.locator('#pet-character').evaluate('''(character) => {
+        const bounds = character.getBoundingClientRect();
+        return bounds.height > bounds.width && bounds.top > 0 && bounds.bottom <= innerHeight;
+    }''')
     playwright_api.expect(page.locator('.topbar')).to_be_hidden()
     playwright_api.expect(page.locator('#room-voice-action')).to_be_visible()
     page.get_by_role('button', name='和桌宠打招呼').click()
@@ -268,6 +278,7 @@ def test_live2d_pet_draws_and_reacts_offline_with_no_chat_request(browser_app):
         pet = page.locator('#pet-character')
         playwright_api.expect(pet).to_have_attribute('data-animated', 'true')
         playwright_api.expect(pet.locator('canvas')).to_be_visible()
+        assert pet.locator('canvas').evaluate('(canvas) => Math.abs(canvas.width / canvas.height - 0.8) < 0.02')
         page.evaluate('''() => {
             const observed = document.querySelector('#pet-character').dataset;
             const model = Live2DCubismCore.Model.prototype;
@@ -464,8 +475,20 @@ def test_browser_desktop_microphone_selection_and_live_diagnostics(page, browser
             self.running = False
 
     app.state.voice = Voice()
-    page.reload()
+    pending = []
+
+    def hold_initial_status(route):
+        if not pending:
+            pending.append(route)
+        else:
+            route.continue_()
+
+    page.route('**/api/status*', hold_initial_status)
+    with page.expect_request('**/api/status*'):
+        page.reload()
     page.locator('[data-view="settings"]').click()
+    playwright_api.expect(page.locator('#voice-input')).to_be_disabled()
+    pending[0].continue_()
     page.locator('#voice-input').select_option(microphone['id'])
     playwright_api.expect(page.locator('#voice-input')).to_be_enabled()
     page.locator('#voice-diagnose').click()

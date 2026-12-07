@@ -12,6 +12,7 @@ AppName=夏鱼洛
 AppVersion={#AppVersion}
 AppPublisher=Xiayuluo
 LicenseFile=..\assistant\static\pet\LIVE2D-LICENSES.txt
+SetupIconFile=..\assistant\static\pet\mao.ico
 DefaultDirName={code:DefaultDirectory}
 DefaultGroupName=夏鱼洛
 DisableProgramGroupPage=yes
@@ -36,8 +37,8 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: checkedonc
 Source: "{#AppSource}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\夏鱼洛"; Filename: "{app}\Xiayuluo.exe"; WorkingDir: "{app}"
-Name: "{autodesktop}\夏鱼洛"; Filename: "{app}\Xiayuluo.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{autoprograms}\夏鱼洛"; Filename: "{app}\Xiayuluo.exe"; WorkingDir: "{app}"; IconFilename: "{app}\mao.ico"; IconIndex: 0
+Name: "{autodesktop}\夏鱼洛"; Filename: "{app}\Xiayuluo.exe"; WorkingDir: "{app}"; IconFilename: "{app}\mao.ico"; IconIndex: 0; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\Xiayuluo.exe"; Description: "Launch Xiayuluo"; Flags: nowait postinstall skipifsilent

@@ -36,10 +36,6 @@ export async function createRenderer(canvas, motionNames = []) {
   renderer.startUp(gl);
   renderer.setIsPremultipliedAlpha(true);
   const matrix = new CubismMatrix44();
-  // Leave room above the hat and beside the shoulders for the hands and wand.
-  matrix.scale(2.54, 2.54);
-  matrix.translate(0.17, -0.90);
-  renderer.setMvpMatrix(matrix);
 
   const texture = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D, texture);
@@ -107,12 +103,22 @@ export async function createRenderer(canvas, motionNames = []) {
       model.update();
 
       const scale = Math.min(window.devicePixelRatio || 1, 2);
-      const size = Math.max(1, Math.round(canvas.parentElement.clientWidth * scale));
-      if (canvas.width !== size || canvas.height !== size) canvas.width = canvas.height = size;
-      gl.viewport(0, 0, size, size);
+      const width = Math.max(1, Math.round(canvas.parentElement.clientWidth * scale));
+      const height = Math.max(1, Math.round(canvas.parentElement.clientHeight * scale));
+      if (canvas.width !== width || canvas.height !== height) {
+        canvas.width = width;
+        canvas.height = height;
+        // Frame the full rig, with space to the left for the wand and above for its effects.
+        const zoom = 1.23;
+        const horizontal = zoom * height / width;
+        matrix.scale(horizontal, zoom);
+        matrix.translate(0.16 * horizontal, -0.038 * zoom);
+        renderer.setMvpMatrix(matrix);
+      }
+      gl.viewport(0, 0, width, height);
       gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT);
-      renderer.setRenderState(null, [0, 0, size, size]);
+      renderer.setRenderState(null, [0, 0, width, height]);
       renderer.drawModel();
     },
     release() {

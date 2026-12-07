@@ -830,6 +830,10 @@ async function setDesktopPet(enabled) {
 }
 $('#desktop-pet-toggle').addEventListener('click', guarded(() => setDesktopPet(!desktopPet.enabled)));
 
+async function refreshSettings() {
+  await Promise.all([refreshTrainingProtection(), refreshCloudSync(), refreshLocalControls(), refreshVoiceInputs()]);
+}
+
 async function openView(view) {
   const titles = { home: '房间', chat: '聊天', memory: '记忆', plugins: '工具箱', settings: '设置', debug: '事件日志', tasks: '待确认任务', devices: '设备与同步' };
   if (!Object.hasOwn(titles, view)) return;
@@ -857,7 +861,7 @@ async function openView(view) {
   if (view === 'debug') debug.refresh();
   if (view === 'tasks') await renderTasks();
   if (view === 'devices') await renderDevices();
-  if (view === 'settings') await Promise.all([refreshTrainingProtection(), refreshCloudSync(), refreshLocalControls(), refreshVoiceInputs()]);
+  if (view === 'settings' && state.status) await refreshSettings();
 }
 function setBusy(busy) {
   state.busy = busy;
@@ -1654,7 +1658,9 @@ guarded(async () => {
   }, 350);
   void refreshSpeech();
   setInterval(() => void refreshSpeech(), 2000);
-  await refreshStatus(); const sessions = await refreshSessions(); if (sessions.length) await loadSession(sessions[0].id, { navigate: false });
+  await refreshStatus();
+  if (state.view === 'settings') await refreshSettings();
+  const sessions = await refreshSessions(); if (sessions.length) await loadSession(sessions[0].id, { navigate: false });
   if (state.view === 'home') await renderTasks().catch(() => { $('#room-task-count').hidden = true; });
   if (usingCodex()) void connectCodex();
   void checkForUpdates(true);

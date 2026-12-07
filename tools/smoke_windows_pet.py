@@ -54,9 +54,9 @@ def verify_animation(user32, bounds, evidence):
     left, top, right, bottom = bounds
     width, height = right - left, bottom - top
     # Use the center of the owned window, away from the controls and mouse cursor.
-    face = (left + round(width * .29), top + round(height * .25),
-            left + round(width * .71), top + round(height * .54))
-    y = top + round(height * .44)
+    face = (left + round(width * .29), top + round(height * .17),
+            left + round(width * .71), top + round(height * .46))
+    y = top + round(height * .34)
     threshold = [0] * 24 + [255] * 232
     for _ in range(8):
         user32.SetCursorPos(left + round(width * .27), y)
@@ -115,7 +115,7 @@ def verify_webview(debug_port, application_url, evidence):
           const pet = document.querySelector('#pet-character');
           const canvas = pet?.querySelector('canvas');
           const box = canvas?.getBoundingClientRect();
-          return {animated: pet?.dataset.animated, visible: !canvas?.hidden, width: canvas?.width,
+          return {animated: pet?.dataset.animated, visible: !canvas?.hidden, width: canvas?.width, height: canvas?.height,
             compact: document.body.classList.contains('desktop-pet'), box: box?.toJSON(),
             model: pet?.querySelector('img')?.alt,
             cubism: window.Live2DCubismCore?.Version?.csmGetVersion(),
@@ -133,8 +133,10 @@ def verify_webview(debug_port, application_url, evidence):
         box = pose['box']
         if pose.get('model') != 'Mao 桌宠' or pose.get('cubism') != 0x05000000:
             raise RuntimeError(f'The installed WebView2 did not use Mao and the pinned Cubism Core: {pose}.')
+        if abs(pose['width'] / pose['height'] - .8) > .02:
+            raise RuntimeError(f'The installed WebView2 did not frame Mao in a portrait canvas: {pose}.')
         clip = {key: box[key] for key in ('x', 'y', 'width', 'height')}
-        y = box['top'] + box['height'] * .39
+        y = box['top'] + box['height'] * .27
         frames = []
         for offset in (.24, .76):
             call('Input.dispatchMouseEvent', type='mouseMoved', x=box['left'] + box['width'] * offset, y=y)
@@ -146,7 +148,7 @@ def verify_webview(debug_port, application_url, evidence):
         if evidence:
             frame = call('Page.captureScreenshot', format='png')['data']
             (evidence / 'windows-live2d.png').write_bytes(base64.b64decode(frame))
-        return {'live2d_canvas': 'animated', 'capture': 'installed WebView2', 'canvas_width': pose['width'],
+        return {'live2d_canvas': 'animated', 'capture': 'installed WebView2', 'canvas_size': [pose['width'], pose['height']],
                 'model': 'Mao', 'cubism_core': '5.0.0'}
 
 

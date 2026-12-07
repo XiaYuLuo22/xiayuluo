@@ -2,7 +2,7 @@
 
 ## 现有安装包
 
-当前源码为 **0.1.28 / versionCode 29**，最近实际构建的安卓包为 **0.1.12 / versionCode 13**。房间首页从 0.1.21 引入。安装记录以下面实际构建的版本为准。
+当前源码为 **0.1.29 / versionCode 30**，最近实际构建的安卓包为 **0.1.12 / versionCode 13**。房间首页从 0.1.21 引入。安装记录以下面实际构建的版本为准。
 
 - APK：`xiayuluo-0.1.12-android-arm64-final.apk`，77,738,838字节（约74.1 MiB）。
 - 安装 ZIP：`xiayuluo-0.1.12-android-arm64-install.zip`，57,115,228字节（约54.5 MiB），解压后安装其中 APK。

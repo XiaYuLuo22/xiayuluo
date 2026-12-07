@@ -250,6 +250,8 @@ def test_windows_build_plan_keeps_user_data_out():
     command = module.build_command(Path('release'), Path('temporary'))
     assert '--windowed' in command
     assert '--onedir' in command
+    assert Path(command[command.index('--icon') + 1]) == module.APP_ICON
+    assert module.APP_ICON.is_file()
     resources = [command[index + 1] for index, arg in enumerate(command) if arg == '--add-data']
     assert any('.env.example' in resource for resource in resources)
     assert not any('memory.sqlite3' in resource or '/.assistant' in resource for resource in resources)

@@ -10,6 +10,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
+APP_ICON = ROOT / "assistant/static/pet/mao.ico"
 sys.path.insert(0, str(ROOT))
 from assistant import __version__
 from tools.smoke_windows_app import smoke
@@ -22,7 +23,7 @@ def installer_command(app, output, compiler=None):
 
 def build_command(output, work):
     return [sys.executable, "-m", "PyInstaller", "--noconfirm", "--onedir", "--windowed",
-        "--noupx", "--name", "Xiayuluo", "--distpath", str(output),
+        "--noupx", "--name", "Xiayuluo", "--icon", str(APP_ICON), "--distpath", str(output),
         "--workpath", str(work / "work"), "--specpath", str(work / "spec"),
         "--paths", str(ROOT), "--collect-all", "webview", "--collect-all", "pythonnet",
         "--collect-all", "clr_loader", "--hidden-import", "clr", "--collect-submodules", "uvicorn",
@@ -102,6 +103,7 @@ def main(argv=None):
     shutil.copytree(ROOT / 'tools/licenses', app / 'licenses/voice', dirs_exist_ok=True)
     shutil.copy2(ROOT / "THIRD_PARTY_NOTICES.md", app / "THIRD_PARTY_NOTICES.md")
     shutil.copy2(ROOT / "DESKTOP.md", app / "DESKTOP.md")
+    shutil.copy2(APP_ICON, app / APP_ICON.name)
     (app / "build-info.json").write_text(json.dumps({"version": __version__, "platform": "windows-x64"}), encoding="utf-8")
     shutil.make_archive(str(output / "Xiayuluo-Windows"), "zip", root_dir=output, base_dir="Xiayuluo")
     if args.installer:

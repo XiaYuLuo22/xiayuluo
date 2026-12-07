@@ -95,7 +95,7 @@
     {
       "path": "assistant/static/pet/mao.webp",
       "source": "Neutral pose rendered by the bundled Cubism Core and Web Framework",
-      "sha256": "0f8f06a3c0fd4dacf1201e66d5510cf91cf35fcf2959ad34777aaca8f7045a9e"
+      "sha256": "b386234d36ac4a20f15a6a977be9861dcba1b1e666bb2a72a77f8d7e7044bbcc"
     },
     {
       "path": "assistant/static/pet/mao/motions/mtn_01.motion3.json",
@@ -121,6 +121,11 @@
       "path": "assistant/static/pet/mao/motions/special_01.motion3.json",
       "source": "https://github.com/Live2D/CubismWebSamples/blob/ed1e0b714826d92469b9e51cacc3346f4e393f03/Samples/Resources/Mao/motions/special_01.motion3.json",
       "sha256": "141320d2e8913097156bf61aa2c27cd51ffcf8ba5d288172da288d2afcc164db"
+    },
+    {
+      "path": "assistant/static/pet/mao.ico",
+      "source": "Portrait crop from the bundled Mao model rendered by Cubism Web SDK",
+      "sha256": "31a4f17066ce031a62853d178128b237fb2eaad3f3a7143ab6790593b5b8d872"
     }
   ]
 }
