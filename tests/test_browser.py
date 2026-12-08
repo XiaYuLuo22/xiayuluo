@@ -463,7 +463,8 @@ def test_room_microphone_feedback_follows_local_detection_and_clears_after_stop(
     _, app = browser_app
     calls = []
     capture = {'device': {'name': 'USB 麦克风', 'host': 'WASAPI', 'sample_rate': 48000, 'channels': 2}, 'frames': 0}
-    info = {'available': True, 'running': False, 'phase': 'off', 'message': '麦克风未开启'}
+    info = {'available': True, 'running': False, 'phase': 'off', 'message': '麦克风未开启',
+            'min_level_dbfs': -42, 'endpoint_ms': 700}
     page.route('**/api/voice', lambda route: route.fulfill(json=info))
 
     def start(route):
@@ -488,6 +489,8 @@ def test_room_microphone_feedback_follows_local_detection_and_clears_after_stop(
     playwright_api.expect(page.locator('#room-mic-note')).to_have_text('等待有效音频')
     playwright_api.expect(meter).to_be_hidden()
 
+    capture.update(frames=8, level_dbfs=-54.2)
+    playwright_api.expect(page.locator('#room-mic-note')).to_have_text('低于近讲门槛')
     capture.update(frames=12, level_dbfs=-23.4, partial='夏鱼洛，打开 <E 盘>')
     playwright_api.expect(meter).to_be_visible(timeout=2000)
     playwright_api.expect(meter).to_have_js_property('value', -23.4)
@@ -538,23 +541,25 @@ def test_browser_desktop_microphone_selection_and_live_diagnostics(page, browser
     microphone = {'id': 'c' * 24, 'name': '测试 USB 麦克风', 'host': 'WASAPI', 'default': False, 'selectable': True}
 
     class Voice:
-        selected, running = None, False
+        selected, running, sensitivity = None, False, 'headset'
 
         def inputs(self):
-            return {'selected': self.selected, 'devices': [microphone]}
+            return {'selected': self.selected, 'sensitivity': self.sensitivity, 'devices': [microphone]}
 
-        def select_input(self, device):
+        def select_input(self, device, *, sensitivity=None):
             self.selected = device
+            self.sensitivity = sensitivity
             return {'selected': self.selected}
 
         def status(self):
             capture = {'device': {**microphone, 'sample_rate': 48000, 'channels': 2}, 'frames': 120,
                        'level_dbfs': -23.4, 'peak_dbfs': -10.2, 'partial': '夏鱼', 'last_text': '上一次的转写'}
-            return {'available': True, 'running': self.running,
+            return {'available': True, 'running': self.running, 'min_level_dbfs': -34, 'endpoint_ms': 700,
                     'capture': capture if self.running else {}, 'message': '检测中' if self.running else '待机'}
 
         def start(self, *, diagnostic):
             assert diagnostic and self.selected == microphone['id']
+            assert self.sensitivity == 'strict'
             self.running = True
             return self.status()
 
@@ -578,9 +583,12 @@ def test_browser_desktop_microphone_selection_and_live_diagnostics(page, browser
     pending[0].continue_()
     page.locator('#voice-input').select_option(microphone['id'])
     playwright_api.expect(page.locator('#voice-input')).to_be_enabled()
+    page.locator('#voice-sensitivity').select_option('strict')
+    playwright_api.expect(page.locator('#voice-sensitivity')).to_be_enabled()
     page.locator('#voice-diagnose').click()
     playwright_api.expect(page.locator('#voice-active-input')).to_contain_text('48000 Hz / 2 声道')
     playwright_api.expect(page.locator('#voice-level')).to_have_text('-23.4 dBFS')
+    playwright_api.expect(page.locator('#voice-threshold')).to_contain_text('-34 dBFS')
     playwright_api.expect(page.locator('#voice-partial')).to_have_text('夏鱼')
     playwright_api.expect(page.locator('#voice-input')).to_be_disabled()
     page.locator('#voice-stop').click()

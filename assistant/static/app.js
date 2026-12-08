@@ -462,7 +462,7 @@ function renderVoiceCapture(info) {
   const problem = info?.phase === 'error' ? info.message || info.reason : '';
   const below = listening && hasLevel && Number.isFinite(info?.min_level_dbfs) && level < info.min_level_dbfs && !info.capture.utterance_active;
   const note = problem || (active && !device ? '等待麦克风打开' : listening && !hasLevel ? '等待有效音频'
-    : below ? '低于近讲门槛' : active && !listening ? info.message || '收音已暂停' : '');
+    : below ? '低于近讲门槛' : info?.phase === 'thinking' ? info.message : active && !listening ? '收音已暂停' : '');
   const draft = listening ? partial : '';
   const transcript = active ? draft || last || '' : '';
   $('#room-microphone').hidden = !(canDiagnose || active || problem);
