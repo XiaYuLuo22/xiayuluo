@@ -1,15 +1,17 @@
 import asyncio
+from contextlib import closing
 import json
 from types import SimpleNamespace
 
 import pytest
 
 from assistant.companion import Companion, PetPreferences
+from assistant.memory import MemoryStore
 from assistant.pet_region import validate_runs
 
 
 @pytest.mark.asyncio
-async def test_companion_continues_without_input_using_its_model_motion(tmp_path):
+async def test_companion_continues_without_input_using_its_model_motion(tmp_path, store):
     time = [0.0]
     utterances, requests = [], []
     preferences = PetPreferences(tmp_path)
@@ -27,7 +29,7 @@ async def test_companion_continues_without_input_using_its_model_motion(tmp_path
             })}
 
     codex = SimpleNamespace(lock=asyncio.Lock(), available=lambda: (True, ''))
-    companion = Companion(None, preferences, codex, ready=lambda: True, can_begin=lambda: True,
+    companion = Companion(None, preferences, codex, memory=store, ready=lambda: True, can_begin=lambda: True,
                           publish=utterances.append, clock=lambda: time[0], engine_factory=Engine)
     assert companion.status()['enabled']
     companion.tick()
@@ -48,10 +50,54 @@ async def test_companion_continues_without_input_using_its_model_motion(tmp_path
     assert companion.task is None and companion.status()['last'] is None
     restored = PetPreferences(tmp_path)
     assert (restored.companion, restored.size) == (False, 'small')
+    assert [turn['message'] for turn in store.recent_companion()] == utterances
 
 
 @pytest.mark.asyncio
-async def test_companion_cancels_owned_turn_and_rejects_non_pet_actions(tmp_path):
+async def test_companion_resumes_after_restart_without_repeating_or_saving_silence(tmp_path):
+    path = tmp_path / 'memory.sqlite3'
+    said = '我想折一条蓝色纸船。'
+    replies = iter([(said, '纸船'), (said, '纸船'), ('  ', '安静一会儿'), ('纸船可以放在窗边。', '窗边')])
+    requests, published = [], []
+    preferences = PetPreferences(tmp_path)
+    codex = SimpleNamespace(lock=asyncio.Lock(), available=lambda: (True, ''))
+
+    class Engine:
+        def __init__(self, *_):
+            pass
+
+        async def events(self, prompt):
+            requests.append(json.loads(prompt))
+            message, topic = next(replies)
+            yield {'type': 'text', 'text': json.dumps({'message': message, 'next_topic': topic, 'motion': 'still'})}
+
+    def start(memory):
+        return Companion(None, preferences, codex, memory=memory, ready=lambda: True, can_begin=lambda: True,
+                         publish=published.append, engine_factory=Engine)
+
+    async def advance(companion):
+        companion.next_at = 0
+        companion.tick()
+        await companion.task
+
+    with closing(MemoryStore(path)) as original:
+        companion = start(original)
+        await advance(companion)
+        await companion.interrupt(clear=True)
+    with closing(MemoryStore(path)) as reopened:
+        restored = start(reopened)
+        assert restored.status()['last'] is None
+        await advance(restored)
+        assert requests[-1] == {'recent_utterances': [said], 'possible_next_topic': '纸船'}
+        await advance(restored)
+        assert [line['message'] for line in reopened.recent_companion()] == published == [said]
+        await advance(restored)
+        assert [line['message'] for line in reopened.recent_companion()] == published == [said, '纸船可以放在窗边。']
+        assert not reopened.sessions() and not reopened.list()
+
+
+@pytest.mark.asyncio
+async def test_companion_cancels_owned_turn_and_rejects_non_pet_actions(tmp_path, store):
     started = asyncio.Event()
     released = asyncio.Event()
     utterances = []
@@ -69,7 +115,7 @@ async def test_companion_cancels_owned_turn_and_rejects_non_pet_actions(tmp_path
                 released.set()
 
     codex = SimpleNamespace(lock=asyncio.Lock(), available=lambda: (True, ''))
-    companion = Companion(None, PetPreferences(tmp_path), codex, ready=lambda: True, can_begin=lambda: True,
+    companion = Companion(None, PetPreferences(tmp_path), codex, memory=store, ready=lambda: True, can_begin=lambda: True,
                           publish=utterances.append, engine_factory=Engine)
     companion.next_at = 0
     companion.tick()
@@ -80,6 +126,7 @@ async def test_companion_cancels_owned_turn_and_rejects_non_pet_actions(tmp_path
     companion.tick()
     await companion.task
     assert not utterances and companion.status()['last'] is None
+    assert not store.recent_companion()
 
 
 @pytest.mark.parametrize('runs', ([[1, 0, 2], [0, 0, 2]], [[0, 2, 5], [0, 3, 6]], [[0, 0, 9]], [[True, 0, 1]]))

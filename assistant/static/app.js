@@ -873,12 +873,12 @@ function renderCompanion(info) {
     : info.failure || (info.thinking ? '夏鱼洛正在想下一句话…' : '主动陪伴运行中。');
   const stage = $('#room-stage');
   const bubble = $('#pet-utterance');
-  if (!info.enabled) {
+  if (!info.enabled || !info.last) {
     clearTimeout(companionTimer);
     bubble.hidden = true;
     return;
   }
-  if (!info.last || info.last.id <= lastCompanionTurn) return;
+  if (info.last.id <= lastCompanionTurn) return;
   lastCompanionTurn = info.last.id;
   stage.dispatchEvent(new CustomEvent('companion-motion', { detail: info.last.motion }));
   clearTimeout(companionTimer);
@@ -1727,10 +1727,10 @@ $('#memory-form').addEventListener('submit', guarded(async (event) => {
 }));
 $('#clear-memory').addEventListener('click', guarded(async () => {
   if (state.busy) return toast('请先停止正在执行的任务。');
-  if (!approveLocally('清空所有层级的记忆及全部历史对话？此操作无法撤销。')) return;
+  if (!approveLocally('清空所有层级的记忆、历史对话和桌宠陪伴记录？此操作无法撤销。')) return;
   await stopSpeech(true);
   await json('/api/memories', { method: 'DELETE' }); state.session = null; resetChat();
-  await refreshSessions(); await renderMemories(); toast('所有记忆及历史对话已清空。');
+  await refreshSessions(); await renderMemories(); toast('记忆、历史对话和桌宠陪伴记录已清空。');
 }));
 $('#mouse-control').addEventListener('click', guarded(() => toggleMouseControl()));
 $('#decline-action').addEventListener('click', guarded(declineAction));

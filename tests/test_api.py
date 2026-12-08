@@ -115,9 +115,15 @@ def test_clear_memory_and_sessions(client_factory):
     session = new_session(client)
     client.post('/api/chat', json={'session_id': session, 'message': '你好'})
     client.post('/api/memories', json={'tier': 'permanent', 'content': '重要事实'})
+    client.app.state.memory.append_companion('我想折一条蓝色纸船。', '纸船')
+    companion = client.app.state.companion
+    companion.topic = '纸船'
+    companion.last = {'id': 1, 'at': companion.clock(), 'message': '我想折一条蓝色纸船。', 'motion': 'still'}
     assert client.delete('/api/memories').status_code == 200
     assert client.get('/api/sessions').json() == []
     assert client.get('/api/memories').json()['items'] == []
+    assert client.app.state.memory.recent_companion() == []
+    assert companion.topic is None and companion.status()['last'] is None
 
 
 def test_model_cannot_call_unshared_desktop_tool(client_factory):

@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -58,6 +59,9 @@ def verify(old, new, baseline):
             tiers = {tier: '覆盖测试 ' + tier for tier in ('first', 'second', 'permanent')}
             for tier, text in tiers.items():
                 memory.add(tier, text)
+            # Start with the database schema used before the companion archive.
+            with memory.db:
+                memory.db.execute('DROP TABLE companion_history')
         finally:
             memory.close()
 
@@ -79,6 +83,11 @@ def verify(old, new, baseline):
         install(new, program, training, 'candidate')
         trace('Start and inspect the installed candidate')
         new_result = smoke(command, __version__, data_dir=user_data, training_dir=training, check=check)
+        database = sqlite3.connect(user_data / 'memory.sqlite3')
+        try:
+            database.execute('SELECT message, next_topic FROM companion_history LIMIT 1').fetchone()
+        finally:
+            database.close()
         source = Path(__file__).parents[1] / 'assistant/static/pet'
         hashes = {name: hashlib.sha256((source / name).read_bytes()).hexdigest() for name in PET_FILES}
         if hashes != new_result.get('desktop_pet_assets_sha256'):
@@ -87,6 +96,7 @@ def verify(old, new, baseline):
             raise RuntimeError('A package modified the training fixtures.')
     return {'baseline': baseline, 'candidate': __version__, 'same_install_directory': True,
             'saved_history_and_memory': 'passed', 'training_sha256': 'passed',
+            'companion_history_schema': 'passed',
             'temporary_memory_reset_after_restart': True, 'desktop_pet_assets_sha256': hashes,
             'scope': 'Windows hosted runner, manual EXE overinstall, isolated fixture data'}
 

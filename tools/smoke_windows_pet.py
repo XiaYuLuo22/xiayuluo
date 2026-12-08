@@ -15,6 +15,35 @@ import httpx
 from tools.smoke_windows_app import isolated_environment, reserve_port, stop_child
 
 
+FIRST_LINE = '我想折一条蓝色纸船。'
+FOLLOW_UP = '纸船做好后可以放在窗边。'
+
+
+def configure_companion_fixture(directory):
+    # Exercise the same CLI path as an npm installation without a network account.
+    launcher = directory / 'codex.cmd'
+    launcher.write_text('@exit /b 1\n', encoding='ascii')
+    entry = directory / 'node_modules/@openai/codex/bin/codex.js'
+    entry.parent.mkdir(parents=True)
+    lines = json.dumps([FIRST_LINE, FOLLOW_UP, '纸船'])
+    entry.write_text(f"""
+const fs = require('node:fs');
+if (process.argv[2] === 'login') {{
+  console.log('Logged in using ChatGPT');
+}} else {{
+  const [first, followUp, topic] = {lines};
+  const input = JSON.parse(fs.readFileSync(0, 'utf8'));
+  const resumed = input.possible_next_topic === topic && input.recent_utterances.includes(first);
+  const text = JSON.stringify({{message: resumed ? followUp : first, next_topic: topic, motion: 'still'}});
+  console.log(JSON.stringify({{type: 'item.completed', item: {{type: 'agent_message', text}}}}));
+}}
+""", encoding='utf-8')
+    data_dir = directory / 'memory'
+    data_dir.mkdir()
+    (data_dir / 'speech.json').write_text('{"schema":1,"enabled":false,"voice_id":""}', encoding='ascii')
+    return launcher
+
+
 def owned_window(user32, pid):
     handles = []
 
@@ -174,6 +203,41 @@ def change_mode(client, user32, handle, enabled):
     raise RuntimeError(f'The installed app did not switch desktop pet mode with the window shortcut ({enabled=}).')
 
 
+def wait_for_desktop(client, user32, process, version):
+    deadline = time.monotonic() + 45
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            raise RuntimeError(f'Native app exited before readiness (code {process.returncode}).')
+        handle = owned_window(user32, process.pid)
+        if handle:
+            try:
+                bootstrap = client.get('/api/bootstrap', timeout=1).raise_for_status().json()
+                runtime = bootstrap['status']['runtime']
+                if runtime['version'] != version or runtime['presentation'] != 'desktop':
+                    raise RuntimeError('Unexpected native app version or presentation.')
+                if runtime['desktop_pet']['available'] and runtime['desktop_pet']['enabled']:
+                    client.headers['X-Assistant-Token'] = bootstrap['token']
+                    return handle
+            except httpx.HTTPError:
+                pass
+        time.sleep(.15)
+    raise RuntimeError('The installed app did not show its Windows desktop window.')
+
+
+def wait_for_companion(client, expected):
+    deadline = time.monotonic() + 40
+    while time.monotonic() < deadline:
+        status = client.get('/api/window/companion').raise_for_status().json()
+        if status['failure']:
+            raise RuntimeError(f'The installed companion reported an error: {status["failure"]}')
+        if status['last']:
+            if status['last']['message'] != expected:
+                raise RuntimeError(f'The installed companion did not produce the expected line: {status["last"]}')
+            return
+        time.sleep(.2)
+    raise RuntimeError('The installed companion did not publish its expected line.')
+
+
 def verify(executable, version, evidence=None):
     if sys.platform != 'win32':
         raise RuntimeError('Native desktop pet verification requires Windows.')
@@ -193,8 +257,12 @@ def verify(executable, version, evidence=None):
         port = reserve_port()
         env = isolated_environment(directory, port)
         # The existing mobile setting only selects a known port on the owned loopback listener.
-        env.update(MOBILE_ENABLED='true', LOCALAPPDATA=str(directory / 'local'))
+        env.update(MOBILE_ENABLED='true', LOCALAPPDATA=str(directory / 'local'),
+                   CODEX_EXECUTABLE=str(configure_companion_fixture(directory)))
         env['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = '--enable-unsafe-swiftshader --use-angle=swiftshader'
+        command = [str(executable.resolve())]
+        options = dict(cwd=directory, env=env, stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         client_animations = wintypes.BOOL()
         change_motion = (os.environ.get('GITHUB_ACTIONS') == 'true'
                          and user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(client_animations), 0)
@@ -204,33 +272,14 @@ def verify(executable, version, evidence=None):
             if change_motion:
                 # Restore the disposable runner's original motion setting after the check.
                 change_motion = bool(user32.SystemParametersInfoW(0x1043, 0, ctypes.c_void_p(1), 2))
-            process = subprocess.Popen([str(executable.resolve())], cwd=directory, env=env,
-                                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            process = subprocess.Popen(command, **options)
             base = f'http://127.0.0.1:{port}'
             with httpx.Client(base_url=base, trust_env=False, timeout=5) as client:
-                deadline = time.monotonic() + 45
-                while time.monotonic() < deadline:
-                    if process.poll() is not None:
-                        raise RuntimeError(f'Native app exited before readiness (code {process.returncode}).')
-                    handle = owned_window(user32, process.pid)
-                    if handle:
-                        try:
-                            bootstrap = client.get('/api/bootstrap', timeout=1).raise_for_status().json()
-                            runtime = bootstrap['status']['runtime']
-                            if runtime['version'] != version or runtime['presentation'] != 'desktop':
-                                raise RuntimeError('Unexpected native app version or presentation.')
-                            if runtime['desktop_pet']['available'] and runtime['desktop_pet']['enabled']:
-                                break
-                        except httpx.HTTPError:
-                            pass
-                    time.sleep(.15)
-                else:
-                    raise RuntimeError('The installed app did not show its Windows desktop window.')
-
-                client.headers['X-Assistant-Token'] = bootstrap['token']
+                handle = wait_for_desktop(client, user32, process, version)
                 automatic = window_status(user32, handle)
                 if automatic['caption'] or not automatic['topmost']:
                     raise RuntimeError('Windows launch did not enter the native desktop pet.')
+                wait_for_companion(client, FIRST_LINE)
                 change_mode(client, user32, handle, enabled=False)
                 original = window_status(user32, handle)
                 change_mode(client, user32, handle, enabled=True)
@@ -252,10 +301,20 @@ def verify(executable, version, evidence=None):
                 restored = window_status(user32, handle)
                 if restored != original or owned_window(user32, process.pid) != handle:
                     raise RuntimeError(f'The original window placement was not restored: {original} -> {restored}.')
-                return {'normal_size': original['logical_size'], 'pet_size': compact['logical_size'],
-                        'pet_topmost': True, 'frameless': True, 'dragged': True, 'transparent_corners': True,
-                        'floating_controls': bubbles, 'same_window_restored': True, 'started_in_pet': True,
-                        'click_through': True, 'size_presets': [small, compact['logical_size'], large], **animation}
+                report = {'normal_size': original['logical_size'], 'pet_size': compact['logical_size'],
+                          'pet_topmost': True, 'frameless': True, 'dragged': True, 'transparent_corners': True,
+                          'floating_controls': bubbles, 'same_window_restored': True, 'started_in_pet': True,
+                          'click_through': True, 'size_presets': [small, compact['logical_size'], large], **animation}
+
+            stop_child(process)
+            port = reserve_port()
+            env['ASSISTANT_PORT'] = str(port)
+            process = subprocess.Popen(command, **options)
+            with httpx.Client(base_url=f'http://127.0.0.1:{port}', trust_env=False, timeout=5) as client:
+                wait_for_desktop(client, user32, process, version)
+                wait_for_companion(client, FOLLOW_UP)
+            report['companion_memory_after_restart'] = 'passed'
+            return report
         except Exception as error:
             log = directory / 'memory/desktop.log'
             if log.is_file():

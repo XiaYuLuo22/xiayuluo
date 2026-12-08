@@ -1,5 +1,5 @@
 import asyncio
-from contextlib import aclosing
+from contextlib import aclosing, closing
 import json
 from pathlib import Path
 import sys
@@ -7,6 +7,7 @@ import sys
 import pytest
 
 from assistant.config import Settings
+from assistant.memory import MemoryStore
 from assistant.tools import CodexChat
 from conftest import events
 
@@ -53,6 +54,32 @@ def test_context_and_memory_are_reviewable_and_preserved(client_factory, tmp_pat
     assert '我喜欢喝什么' in prompt
     assert any(item['content'] == '我喜欢喝茶' and item['tier'] == 'permanent'
                for item in client.get('/api/memories').json()['items'])
+
+
+def test_desktop_codex_can_recall_older_companion_lines(client_factory, tmp_path):
+    old_line = '我想折一条蓝色纸船。'
+    unrelated = '远处有一座石桥。'
+    latest = ['窗外下雨了。', '想听听风铃。', '杯子里是热茶。', '门口的花开了。']
+    with closing(MemoryStore(tmp_path / 'memory.sqlite3')) as memory:
+        for text in [old_line, unrelated, *latest]:
+            memory.append_companion(text, '私下拟定的话题')
+
+    client, records = client_factory(settings=Settings(api_key='fixture-key', data_dir=str(tmp_path)))
+    client.app.state.codex_chat.command_prefix = lambda: ['fixture-only-no-execution']
+    client.app.state.presentation = 'desktop'
+    client.app.state.native_window_open = True
+    session = client.post('/api/sessions').json()['id']
+    question = '你提过的纸船是什么颜色？'
+    action = proposal(client, session, question)
+    prompt = action['arguments']['prompt']
+    assert old_line in prompt and all(line in prompt for line in latest)
+    assert unrelated not in prompt and '私下拟定的话题' not in prompt
+    assert old_line not in [item['content'] for item in client.get('/api/memories').json()['items']]
+    assert client.delete(f"/api/actions/{action['id']}").status_code == 200
+
+    result = client.post('/api/chat', json={'session_id': session, 'message': question, 'provider': 'api'})
+    assert result.status_code == 200 and events(result)[-1]['type'] == 'done'
+    assert old_line not in json.dumps(records, ensure_ascii=False)
 
 
 def test_decline_pending_dedup_and_screenshot_rejection(client_factory, tmp_path):

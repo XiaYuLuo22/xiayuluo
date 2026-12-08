@@ -50,6 +50,9 @@ class MemoryStore:
                     accessed_at TEXT NOT NULL, expires_at TEXT,
                     uses INTEGER NOT NULL DEFAULT 0, source_session TEXT
                 );
+                CREATE TABLE IF NOT EXISTS companion_history (
+                    id INTEGER PRIMARY KEY, message TEXT NOT NULL, next_topic TEXT NOT NULL, created_at TEXT NOT NULL
+                );
             """)
 
     def close(self):
@@ -110,6 +113,34 @@ class MemoryStore:
             budget -= len(content)
         return list(reversed(result))
 
+    def append_companion(self, message, next_topic):
+        with self.lock, self.db:
+            self.db.execute("INSERT INTO companion_history(message, next_topic, created_at) VALUES (?, ?, ?)",
+                            (message, next_topic, now()))
+
+    def recent_companion(self):
+        with self.lock:
+            rows = self.db.execute("SELECT * FROM companion_history ORDER BY id DESC LIMIT 4").fetchall()
+        return [dict(row) for row in reversed(rows)]
+
+    def recall_companion(self, query):
+        """Find related earlier lines while keeping the latest spoken context."""
+        keywords = sorted(terms(query[:160]), key=lambda word: (-len(word), word))[:24]
+        related = []
+        with self.lock:
+            recent = self.recent_companion()
+            if keywords and recent and recent[0]["id"] > 1:
+                # Repeat fixed SQL fragments and bind the search terms as parameters.
+                score = " + ".join("(instr(lower(message), ?) > 0)" for _ in keywords)
+                related = self.db.execute(f"""
+                    SELECT id, message, created_at FROM (
+                        SELECT id, message, created_at, {score} AS relevance
+                        FROM companion_history WHERE id<?
+                    ) WHERE relevance>0 ORDER BY relevance DESC, id DESC LIMIT 3
+                    """, (*keywords, recent[0]["id"])).fetchall()
+        return [{"message": row["message"], "created_at": row["created_at"]}
+                for row in sorted([*related, *recent], key=lambda item: item["id"])]
+
     def add(self, tier, content, kind="fact", source_session=None):
         if tier not in {"first", "second", "permanent"}:
             raise ValueError("无效的记忆层级")
@@ -154,6 +185,7 @@ class MemoryStore:
         with self.lock, self.db:
             self.db.execute("DELETE FROM sessions")
             self.db.execute("DELETE FROM memories")
+            self.db.execute("DELETE FROM companion_history")
             self.buffers.clear()
         with self.lock:
             self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
