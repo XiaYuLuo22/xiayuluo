@@ -280,6 +280,9 @@ def verify(executable, version, evidence=None):
                 if automatic['caption'] or not automatic['topmost']:
                     raise RuntimeError('Windows launch did not enter the native desktop pet.')
                 wait_for_companion(client, FIRST_LINE)
+                speech = client.get('/api/speech').raise_for_status().json()
+                if not speech['available'] or speech['engine'] != 'character':
+                    raise RuntimeError(f'The installed app did not select the bundled character voice: {speech["message"]}')
                 change_mode(client, user32, handle, enabled=False)
                 original = window_status(user32, handle)
                 change_mode(client, user32, handle, enabled=True)
@@ -314,6 +317,7 @@ def verify(executable, version, evidence=None):
                 wait_for_desktop(client, user32, process, version)
                 wait_for_companion(client, FOLLOW_UP)
             report['companion_memory_after_restart'] = 'passed'
+            report['bundled_character_voice'] = 'ready'
             return report
         except Exception as error:
             log = directory / 'memory/desktop.log'

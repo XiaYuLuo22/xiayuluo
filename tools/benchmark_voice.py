@@ -13,8 +13,10 @@ import time
 import unicodedata
 import wave
 
+import numpy as np
 import webrtcvad
 
+from assistant.voice import MIC_LEVELS, VOICE_ENDPOINT_MS
 from assistant.voice_audio import ASR_RATE, FRAME_BYTES, FRAME_MS, PcmFrames, VoskPhrase, clean_transcript, decode_sensevoice as sensevoice_pcm
 
 
@@ -46,7 +48,7 @@ def read_wav(path):
     return frames[:math.ceil(length * 1000 / (rate * FRAME_MS))]
 
 
-def replay_vosk(model, frames, *, baseline=False, final_decoder=None):
+def replay_vosk(model, frames, *, baseline=False, final_decoder=None, sensitivity=None):
     import vosk
 
     decoder = vosk.KaldiRecognizer(model, ASR_RATE)
@@ -61,7 +63,8 @@ def replay_vosk(model, frames, *, baseline=False, final_decoder=None):
 
         block_ms = 250
     else:
-        phrase = VoskPhrase(decoder, final_decoder=final_decoder)
+        phrase = VoskPhrase(decoder, final_decoder=final_decoder, min_level=MIC_LEVELS.get(sensitivity),
+                            endpoint_ms=VOICE_ENDPOINT_MS if sensitivity else 1000)
         chunks, feed, block_ms = frames, phrase.feed, FRAME_MS
     outputs = []
     compute_ms = clock_ms = 0.0
@@ -136,8 +139,14 @@ def run(manifest, vosk_dir, sensevoice_model, sensevoice_tokens):
         loaded['sensevoice_int8'] = round((time.perf_counter() - start) * 1000, 1)
         decoders['sensevoice_int8'] = lambda frames, end: decode_sensevoice(sensevoice, frames, end)
         if vosk_dir:
-            decoders['sensevoice_desktop'] = lambda frames, end: replay_vosk(
-                model, frames, final_decoder=lambda pcm: sensevoice_pcm(sensevoice, pcm))
+            def hybrid(frames, end, sensitivity=None):
+                return replay_vosk(model, frames, sensitivity=sensitivity,
+                                   final_decoder=lambda pcm: sensevoice_pcm(sensevoice, pcm))
+
+            decoders.update(sensevoice_desktop=hybrid, sensevoice_quiet_before=hybrid,
+                            sensevoice_headset=lambda frames, end: hybrid(frames, end, 'headset'),
+                            sensevoice_quiet_headset=lambda frames, end: hybrid(frames, end, 'headset'),
+                            sensevoice_quiet_strict=lambda frames, end: hybrid(frames, end, 'strict'))
 
     results = {name: [] for name in decoders}
     for line in manifest.read_text(encoding='utf-8').splitlines():
@@ -146,6 +155,7 @@ def run(manifest, vosk_dir, sensevoice_model, sensevoice_tokens):
         sample = json.loads(line)
         wav = manifest.parent / sample['wav']
         frames = read_wav(wav)
+        quieter = [(np.frombuffer(frame, dtype='<i2') * .1).astype('<i2').tobytes() for frame in frames]
         end_ms = sample.get('speech_end_ms')
         if end_ms is None:
             is_speech = webrtcvad.Vad(1).is_speech
@@ -157,7 +167,8 @@ def run(manifest, vosk_dir, sensevoice_model, sensevoice_tokens):
         if not all(terms):
             raise ValueError(f'Command terms must contain letters or numbers: {wav.name}')
         for name, decode in decoders.items():
-            extended = frames if name == 'sensevoice_int8' else frames + [bytes(FRAME_BYTES)] * (2000 // FRAME_MS)
+            input_frames = quieter if name.startswith('sensevoice_quiet_') else frames
+            extended = input_frames if name == 'sensevoice_int8' else input_frames + [bytes(FRAME_BYTES)] * (2000 // FRAME_MS)
             text, elapsed, final_ms = decode(extended, end_ms or len(frames) * FRAME_MS)
             results[name].append({'wav': wav.name, 'reference': sample.get('text'), 'text': text,
                 'command_hit': all(term in normalize(text) for term in terms) if terms else None,
@@ -166,7 +177,9 @@ def run(manifest, vosk_dir, sensevoice_model, sensevoice_tokens):
                 'decoding_ms': round(elapsed, 1)})
     if not next(iter(results.values())):
         raise ValueError('Manifest contains no audio cases')
-    return {'scope': 'WAV replay with simulated capture timing; no microphone or network', 'model_load_ms': loaded,
+    return {'scope': 'WAV replay with estimated capture timing. Quiet profiles reduce the same PCM by 20 dB; '
+                     'they do not simulate room acoustics or speaker identity. No microphone or network.',
+            'model_load_ms': loaded,
             'engines': {name: {'metrics': summarize(rows), 'cases': rows} for name, rows in results.items()}}
 
 

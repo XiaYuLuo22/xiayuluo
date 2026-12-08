@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 from assistant import __version__
 from assistant.memory import MemoryStore
 from assistant.training_storage import AREAS, TrainingStorage
+from assistant.updates import version
 from tools.smoke_windows_app import PET_FILES, smoke
 
 
@@ -48,6 +49,7 @@ def verify(old, new, baseline):
         for asset in assets:
             asset.write_bytes(asset.parent.name.encode())
         before = [hashlib.sha256(asset.read_bytes()).hexdigest() for asset in assets]
+        saved_line = '我想折一条蓝色纸船。' if version(baseline) >= (0, 1, 32) else None
 
         install(old, program, training, 'baseline')
         memory = MemoryStore(user_data / 'memory.sqlite3')
@@ -59,9 +61,12 @@ def verify(old, new, baseline):
             tiers = {tier: '覆盖测试 ' + tier for tier in ('first', 'second', 'permanent')}
             for tier, text in tiers.items():
                 memory.add(tier, text)
-            # Start with the database schema used before the companion archive.
-            with memory.db:
-                memory.db.execute('DROP TABLE companion_history')
+            if saved_line:
+                memory.append_companion(saved_line, '纸船')
+            else:
+                # Start with the database schema used before the companion archive.
+                with memory.db:
+                    memory.db.execute('DROP TABLE companion_history')
         finally:
             memory.close()
 
@@ -85,7 +90,9 @@ def verify(old, new, baseline):
         new_result = smoke(command, __version__, data_dir=user_data, training_dir=training, check=check)
         database = sqlite3.connect(user_data / 'memory.sqlite3')
         try:
-            database.execute('SELECT message, next_topic FROM companion_history LIMIT 1').fetchone()
+            companion = database.execute('SELECT message, next_topic FROM companion_history LIMIT 1').fetchone()
+            if companion != ((saved_line, '纸船') if saved_line else None):
+                raise RuntimeError('The overinstalled app did not preserve the companion archive.')
         finally:
             database.close()
         source = Path(__file__).parents[1] / 'assistant/static/pet'
@@ -96,7 +103,7 @@ def verify(old, new, baseline):
             raise RuntimeError('A package modified the training fixtures.')
     return {'baseline': baseline, 'candidate': __version__, 'same_install_directory': True,
             'saved_history_and_memory': 'passed', 'training_sha256': 'passed',
-            'companion_history_schema': 'passed',
+            'companion_history_schema': 'passed', 'companion_history_retained': bool(saved_line),
             'temporary_memory_reset_after_restart': True, 'desktop_pet_assets_sha256': hashes,
             'scope': 'Windows hosted runner, manual EXE overinstall, isolated fixture data'}
 

@@ -19,6 +19,7 @@ mobile/ios/
 .release-signing/
 assistant/voice-model/
 assistant/sensevoice-model/
+assistant/character-voice-model/
 mobile/voice-model/
 mobile/native/.gradle/
 mobile/native/.kotlin/

@@ -12,6 +12,8 @@ from threading import Condition, Event, RLock, Thread
 import time
 from uuid import uuid4
 
+from .character_voice import CHARACTER_VOICE_DIR, CHARACTER_VOICE_ID, CHARACTER_VOICE_NAME, CharacterVoice
+
 
 DEFAULT_RATE = 180
 DEFAULT_VOLUME = 1.0
@@ -65,8 +67,9 @@ def _voice_options(raw):
         if type(chinese) is not bool:
             chinese = (any(tag.casefold().split('-')[0] in {'zh', 'cmn', 'yue'} for tag in languages)
                        or any(token in name.casefold() for token in ('chinese', 'mandarin', '中文', '普通话')))
+        source = 'bundled-character' if identifier == CHARACTER_VOICE_ID else 'installed-system'
         voices.append({'id': identifier, 'name': name, 'languages': languages, 'chinese': chinese,
-                       'local': True, 'source': 'installed-system'})
+                       'local': True, 'source': source})
         identifiers.add(identifier)
     return voices
 
@@ -149,6 +152,49 @@ class _SystemDriver:
             self.com.CoUninitialize()
 
 
+class _WindowsDriver:
+    def __init__(self):
+        self.character, self.system, self.active = None, None, None
+        if (CHARACTER_VOICE_DIR / 'model.onnx').is_file():
+            try:
+                self.character = CharacterVoice()
+            except (ImportError, OSError, RuntimeError, ValueError):
+                pass
+        try:
+            self.system = _SystemDriver()
+        except Exception:
+            if self.character is None:
+                raise ValueError('无法加载本地声音，请检查完整安装包或 Windows 中文语音。') from None
+
+    def voices(self):
+        options = []
+        if self.character is not None:
+            options.append({'id': CHARACTER_VOICE_ID, 'name': CHARACTER_VOICE_NAME,
+                            'languages': ['zh-CN', 'en'], 'chinese': True})
+        if self.system is not None:
+            try:
+                options.extend(self.system.voices())
+            except Exception:
+                if not options:
+                    raise
+        return options
+
+    def select(self, voice_id):
+        self.active = self.character if voice_id == CHARACTER_VOICE_ID else self.system
+        if self.active is self.system:
+            self.system.select(voice_id)
+
+    def preferences(self, rate, volume):
+        self.active.preferences(rate, volume)
+
+    def speak(self, text, cancelled):
+        self.active.speak(text, cancelled)
+
+    def close(self):
+        if self.system is not None:
+            self.system.close()
+
+
 class NativeSpeech:
     BACKGROUND_SOURCES = {'proactive', 'autonomy', 'greeting'}
 
@@ -178,10 +224,11 @@ class NativeSpeech:
         if driver_factory is None:
             if self.platform != 'win32':
                 self.reason = '系统回复朗读仅在 Windows 原生 App 中运行；浏览器/云端不播放电脑声音。'
-            elif not all(importlib.util.find_spec(name) for name in ('pyttsx3', 'pythoncom')):
-                self.reason = '缺少系统朗读依赖，请使用含语音的安装包或安装 .[voice]。'
+            elif (not (CHARACTER_VOICE_DIR / 'model.onnx').is_file()
+                  and not all(importlib.util.find_spec(name) for name in ('pyttsx3', 'pythoncom'))):
+                self.reason = '本地语音未安装，请使用含角色音色的 Windows 安装包。'
             else:
-                driver_factory = _SystemDriver
+                driver_factory = _WindowsDriver
         if driver_factory is not None:
             self.phase, self.message = 'starting', '正在加载系统中文声音…'
             self.thread = Thread(target=self._run, args=(driver_factory,), name='xiayuluo-system-speech', daemon=True)
@@ -239,9 +286,11 @@ class NativeSpeech:
 
     def status(self):
         with self.lock:
+            selected = self.voice_id or next((voice['id'] for voice in self._voice_options if voice['chinese']), '')
             return {'available': self.available, 'enabled': self.enabled, 'speaking': self.active is not None,
                     'phase': self.phase, 'message': self.warning or self.message, 'reason': self.reason,
-                    'engine': 'system', 'voice_id': self.voice_id,
+                    'engine': 'character' if selected == CHARACTER_VOICE_ID else 'system', 'voice_id': self.voice_id,
+                    'voice_name': next((voice['name'] for voice in self._voice_options if voice['id'] == selected), ''),
                     'voices': self.voices(), 'rate': self.rate, 'volume': self.volume,
                     'personalization_available': self.personalization_available,
                     'truncated': self.truncated, 'generation': self.generation}
@@ -361,10 +410,10 @@ class NativeSpeech:
                         and (self.rate != DEFAULT_RATE or self.volume != DEFAULT_VOLUME)):
                     raise ValueError('当前系统驱动无法应用已保存的语速和音量，原配置保留。')
                 if self.voice_id and self.voice_id not in {voice['id'] for voice in voices}:
-                    self.warning = '先前的系统音色不可用，已使用默认中文声音。'
+                    self.warning = '先前的音色不可用，已使用默认中文声音。'
                     self.voice_id = ''
                 self.available = True
-                self.phase, self.message = 'idle', '使用系统中文声音；新完成回复可自动朗读，无需开启麦克风。'
+                self.phase, self.message = 'idle', '本地声音已就绪，可试听或自动朗读回复。'
                 self.ready.set()
             while True:
                 with self.condition:
@@ -376,7 +425,7 @@ class NativeSpeech:
                     voice_id = self.voice_id or chinese['id']
                     rate, volume = self.rate, self.volume
                     callback = self.activity_callback
-                    self.phase, self.message = 'speaking', '正在系统朗读；已暂停语音识别。'
+                    self.phase, self.message = 'speaking', '正在本地朗读，语音识别已暂停。'
                 try:
                     if callback:
                         callback(True)
@@ -387,7 +436,9 @@ class NativeSpeech:
                         if not ticket.cancelled and not self.closing:
                             driver.speak(ticket.spoken_text, lambda: ticket.cancelled or self.closing)
                 except Exception:
-                    ticket.error = '系统朗读失败，请检查系统中文声音和音频输出设备。'
+                    ticket.error = ('夏鱼洛音色播放失败，请检查 Windows 的默认音频输出。'
+                                    if voice_id == CHARACTER_VOICE_ID else
+                                    '系统朗读失败，请检查系统中文声音和音频输出设备。')
                 finally:
                     # Let the last output buffers drain before re-enabling ASR.
                     time.sleep(.3)

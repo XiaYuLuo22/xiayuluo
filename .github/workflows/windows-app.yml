@@ -40,11 +40,13 @@ jobs:
         run: python tools/run_ci_command.py python -m pytest -q tests/test_proactive_conversation.py tests/test_initiative_api.py tests/test_companion.py
       - name: Exercise the desktop command on the Windows runner
         run: python tools/run_ci_command.py --annotation-title 'Windows desktop command' python -m tools.smoke_windows_commands windows-command-verification.json
-      - name: Prepare official offline Chinese voice model
+      - name: Prepare pinned offline recognition and character voice models
         run: |
           python tools/prepare_voice_model.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m tools.prepare_sensevoice
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.prepare_character_voice
       - name: Validate online update startup and publication gates
         run: python tools/run_ci_command.py python -m pytest -q tests/test_online_update_completion.py tests/test_update_startup_gate.py tests/test_release_publish_validation.py tests/test_release_android.py tests/test_android_build.py tests/test_release_checks.py
       - name: Build desktop app

@@ -2,10 +2,14 @@ from pathlib import Path
 from queue import Queue
 from threading import Event, Thread, get_ident
 import json
+import sys
 import time
+from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
+from assistant.character_voice import CHARACTER_VOICE_ID, CharacterVoice
 from assistant.speech import NativeSpeech, speech_text
 
 
@@ -169,6 +173,54 @@ def test_missing_or_failed_system_voice_reports_reason_without_affecting_text(tm
         assert 'sensitive' not in str(failed.status())
     finally:
         failed.close()
+
+
+def test_bundled_character_voice_works_without_system_chinese_audio(tmp_path, monkeypatch):
+    asset = tmp_path / 'model.onnx'
+    asset.touch()
+    driver = Driver()
+    driver.preferences = lambda *_: None
+
+    def no_system():
+        raise RuntimeError('no system sound')
+
+    monkeypatch.setattr('assistant.speech.CHARACTER_VOICE_DIR', tmp_path)
+    monkeypatch.setattr('assistant.speech.CharacterVoice', lambda: driver)
+    monkeypatch.setattr('assistant.speech._SystemDriver', no_system)
+    speaker = NativeSpeech(tmp_path, platform='win32')
+    try:
+        assert speaker.ready.wait(3)
+        assert speaker.status()['engine'] == 'character'
+        assert speaker.voices()[0]['id'] == CHARACTER_VOICE_ID
+        assert speaker.voices()[0]['source'] == 'bundled-character'
+        ticket = speaker.say('你好，我是夏鱼洛。', source='voice')
+        assert driver.started.get(timeout=1) == '你好，我是夏鱼洛。'
+        assert ticket.done.wait(2) and not ticket.error
+    finally:
+        speaker.close()
+
+
+def test_character_playback_uses_device_format_and_aborts_on_stop(monkeypatch):
+    sent, calls = [], []
+
+    def check_output(**options):
+        if (options['samplerate'], options['channels']) != (48000, 2):
+            raise RuntimeError('unsupported device rate')
+
+    stream = SimpleNamespace(start=lambda: calls.append('start'), abort=lambda: calls.append('abort'),
+                             stop=lambda: calls.append('stop'), close=lambda: calls.append('close'),
+                             write=sent.append)
+    monkeypatch.setitem(sys.modules, 'sounddevice', SimpleNamespace(
+        query_devices=lambda **_: {'default_samplerate': 48000}, check_output_settings=check_output,
+        RawOutputStream=lambda **_: stream, PortAudioError=RuntimeError))
+    voice = CharacterVoice.__new__(CharacterVoice)
+    voice.sample_rate = 44100
+    voice.render = lambda _: np.full(44100, .2, dtype=np.float32)
+    voice.speak('你好。正在准备回答。', lambda: bool(sent))
+    assert calls == ['start', 'abort', 'close']
+    frames = np.frombuffer(sent[0], dtype='<f4').reshape(-1, 2)
+    assert frames.shape == (1200, 2) and np.max(np.abs(frames)) > .025
+    assert np.array_equal(frames[:, 0], frames[:, 1])
 
 
 def test_corrupt_config_fails_closed_and_unknown_voice_does_not_overwrite(tmp_path):

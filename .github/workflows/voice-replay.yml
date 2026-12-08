@@ -48,6 +48,7 @@ jobs:
           from pathlib import Path
           metrics = json.loads(Path(sys.argv[1]).read_text())
           source = Path(sys.argv[2]).read_text().strip()
+          source += ' Quiet profiles replay the same WAVs at 20 dB lower gain. No room acoustics or speaker separation is simulated.'
           print('::notice title=Replay scope::' + source)
           print('::notice title=Offline ASR metrics::' + json.dumps(metrics, separators=(',', ':')))
           PY

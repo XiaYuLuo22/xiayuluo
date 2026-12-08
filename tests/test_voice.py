@@ -1,4 +1,5 @@
 import json
+from contextlib import nullcontext
 from importlib.machinery import ModuleSpec
 from pathlib import Path
 import sys
@@ -115,7 +116,7 @@ def test_running_voice_uses_no_wake_gate_and_revokes_when_ended(monkeypatch):
         def stop(self):
             calls.append('pause microphone')
         def start(self):
-            self.callback(b'\x01' * (FRAME_BYTES * 4) + bytes(FRAME_BYTES * 50), 54 * 320, None, None)
+            self.callback(b'\x12' * (FRAME_BYTES * 4) + bytes(FRAME_BYTES * 50), 54 * 320, None, None)
 
     class Recognizer:
         def __init__(self, *args):
@@ -140,6 +141,11 @@ def test_running_voice_uses_no_wake_gate_and_revokes_when_ended(monkeypatch):
         def request(self, method, url, *, json):
             calls.append((method, url, json))
             return httpx.Response(200, json={'session_id': 'a' * 32, 'voice_token': 'fixture-lease'})
+        def stream(self, method, url, *, json):
+            assert url.endswith('/api/chat') and json['voice_token'] == 'fixture-lease'
+            replies.append(json['message'])
+            return nullcontext(httpx.Response(200, text='data: {"type":"text","text":"星期五"}\n\n'
+                                                       'data: {"type":"done"}\n\n'))
 
     monkeypatch.setitem(sys.modules, 'sounddevice', SimpleNamespace(
         __spec__=ModuleSpec('sounddevice', loader=None), RawInputStream=Stream, default=SimpleNamespace(device=(0, -1)),
@@ -152,11 +158,11 @@ def test_running_voice_uses_no_wake_gate_and_revokes_when_ended(monkeypatch):
     monkeypatch.setattr('assistant.voice_audio.webrtcvad.Vad',
                         lambda _: SimpleNamespace(is_speech=lambda frame, rate: bool(frame[0])))
     voice = DesktopVoice('http://127.0.0.1:12345', 'fixture', platform='win32')
-    voice._chat = lambda client, prompt: replies.append(prompt) or '星期五'
-    voice._speak = lambda text: calls.append(('speak', text))
+    voice._speak = lambda text, **_: calls.append(('speak', text))
     voice._run()
     assert replies == ['今天星期几']  # The actual service path, not only the gate, needs no name.
     assert ('speak', '星期五') in calls
+    assert 0 <= voice.reply_timing['first_text_ms'] <= voice.reply_timing['complete_ms']
     assert voice.stop_event.is_set() and voice.voice_token is None
     assert any(isinstance(call, tuple) and '/voice/revoke' in call[1] for call in calls)
     assert voice.status()['mode'] == 'conversation' and voice.status()['wake_word'] is None
@@ -278,6 +284,17 @@ def test_voice_chat_rejects_incomplete_stream_without_retry():
         with pytest.raises(ValueError, match='中断'):
             voice._chat(client, '你好')
     assert len(calls) == 1
+    assert voice.connection is None
+
+
+def test_voice_preserves_the_reason_from_chat_http_errors():
+    voice = DesktopVoice('http://localhost', 'fixture')
+    voice.session = 'a' * 32
+    transport = httpx.MockTransport(lambda _: httpx.Response(409, json={'detail': '未找到官方 Codex CLI。'}))
+    with httpx.Client(transport=transport) as client:
+        with pytest.raises(ValueError, match='未找到官方 Codex CLI'):
+            voice._chat(client, '你好')
+    assert voice.connection is None
 
 
 def test_offline_model_extraction_hash_and_preservation(tmp_path):

@@ -16,6 +16,16 @@ if errorlevel 1 (
   popd
   exit /b 1
 )
+".venv\Scripts\python.exe" -m tools.prepare_sensevoice
+if errorlevel 1 (
+  popd
+  exit /b 1
+)
+".venv\Scripts\python.exe" -m tools.prepare_character_voice
+if errorlevel 1 (
+  popd
+  exit /b 1
+)
 ".venv\Scripts\python.exe" tools\build_desktop.py %*
 set "assistant_build_exit=%errorlevel%"
 popd

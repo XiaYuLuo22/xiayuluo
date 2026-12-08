@@ -126,11 +126,13 @@ def clean_transcript(text):
 
 
 class VoskPhrase:
-    """Join Vosk endpoints until one second of VAD silence ends the phrase."""
-    def __init__(self, recognizer, is_speech=None, *, final_decoder=None):
+    """Join recognizer segments until the end of a microphone turn."""
+    def __init__(self, recognizer, is_speech=None, *, final_decoder=None, min_level=None, endpoint_ms=1000):
         self.recognizer = recognizer
         self.is_speech = is_speech or webrtcvad.Vad(1).is_speech
         self.final_decoder = final_decoder
+        self.min_level = min_level
+        self.end_frames = endpoint_ms // FRAME_MS
         self.last_engine = 'vosk'
         self.reset()
 
@@ -148,8 +150,13 @@ class VoskPhrase:
         if self.recognizer.AcceptWaveform(frame):
             self.parts.append(json.loads(self.recognizer.Result()).get('text', ''))
 
-    def feed(self, frame):
+    def feed(self, frame, *, dbfs=None):
         speech = self.is_speech(frame, ASR_RATE)
+        if self.min_level is not None:
+            dbfs = level_dbfs(frame) if dbfs is None else dbfs
+            # Once speaking, retain softer syllables without letting quiet background speech hold the turn open.
+            threshold = self.min_level - (8 if self.duration else 0)
+            speech = speech and dbfs >= threshold
         if not self.duration:
             self.pre_roll.append(frame)
             self.voiced = self.voiced + 1 if speech else 0
@@ -162,7 +169,7 @@ class VoskPhrase:
             self.duration += 1
             self._accept(frame)
         self.silence = 0 if speech else self.silence + 1
-        if self.silence >= 1000 // FRAME_MS or self.duration >= 30000 // FRAME_MS:
+        if self.silence >= self.end_frames or self.duration >= 30000 // FRAME_MS:
             self.parts.append(json.loads(self.recognizer.FinalResult()).get('text', ''))
             result = clean_transcript(' '.join(self.parts))
             self.last_engine = 'vosk'

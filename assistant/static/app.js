@@ -177,12 +177,13 @@ function renderSpeechProfile() {
     $('#speech-volume').value = Number.isFinite(speechState.volume) ? Math.round(speechState.volume * 100) : 100;
     if (typeof speechState.voice_id === 'string') {
       if (![...$('#speech-voice').options].some(option => option.value === speechState.voice_id)) {
-        const option = el('option', '', '当前系统声音'); option.value = speechState.voice_id; $('#speech-voice').append(option);
+        const option = el('option', '', speechState.voice_name || '当前本地音色'); option.value = speechState.voice_id; $('#speech-voice').append(option);
       }
       $('#speech-voice').value = speechState.voice_id;
     }
   }
-  if (!ready && !speechVoicesLoading) $('#speech-profile-status').textContent = speechState.reason || '请在电脑原生 App 中使用本地系统语音；浏览器或手机不能配置此音色。';
+  if (!ready && !speechVoicesLoading) $('#speech-profile-status').textContent = speechState.reason || '请在 Windows 桌面 App 中使用本地音色。';
+  if (ready && !speechProfileDirty && speechState.voice_name) $('#speech-profile-status').textContent = speechState.voice_name;
 }
 for (const id of ['speech-voice', 'speech-rate', 'speech-volume']) $("#" + id).addEventListener('input', () => {
   speechProfileDirty = true; renderSpeechProfile();
@@ -202,7 +203,7 @@ $('#speech-voices-refresh').addEventListener('click', guarded(async () => {
     if (!speechVoices.length) { const option = el('option', '', '没有可用的系统声音'); option.value = ''; $('#speech-voice').append(option); }
     if (speechVoices.some(voice => voice.id === selected)) $('#speech-voice').value = selected;
     else if (speechVoices.some(voice => voice.id === speechState.voice_id)) $('#speech-voice').value = speechState.voice_id;
-    $('#speech-profile-status').textContent = speechVoices.length ? `找到 ${speechVoices.length} 个系统已安装声音；没有下载或克隆新声音。` : '未找到可用声音，请先在 Windows 安装本地中文语音。';
+    $('#speech-profile-status').textContent = speechVoices.length ? `找到 ${speechVoices.length} 个本地音色。` : '当前没有可用的本地音色。';
   } finally { speechVoicesLoading = false; renderSpeechProfile(); }
 }));
 $('#speech-profile-save').addEventListener('click', guarded(async () => {
@@ -221,7 +222,7 @@ $('#speech-profile-save').addEventListener('click', guarded(async () => {
 $('#speech-profile-preview').addEventListener('click', guarded(async () => {
   if (!nativeControlOwner() || speechProfileDirty || speechChanging || !speechKnown || !speechState.enabled || !speechState.available) return;
   const version = speechVersion;
-  const info = await post('/api/speech/speak', { text: '你好，我是夏鱼洛。这是当前保存的本地声音。', generation: speechState.generation });
+  const info = await post('/api/speech/speak', { text: '你好，我是夏鱼洛。你说完，我就接着回答。', generation: speechState.generation });
   if (version === speechVersion) acceptSpeech(info);
 }));
 $('#speech-profile-stop').addEventListener('click', () => void stopSpeech());
@@ -434,6 +435,10 @@ function renderRoomVoice(info) {
   const usedFallback = info?.engine === 'sensevoice' && info.capture?.last_text && info.capture.final_engine === 'vosk';
   engine.textContent = info?.engine_note || (usedFallback ? '本句使用 Vosk 备用转写' : info?.engine === 'sensevoice'
     ? '本机转写 · SenseVoice 最终稿，Vosk 临时稿' : '本机转写 · Vosk');
+  const timing = info?.reply_timing || {};
+  const first = Number.isFinite(timing.first_text_ms) ? `发出到首段 ${(timing.first_text_ms / 1000).toFixed(2)} 秒` : '';
+  const complete = Number.isFinite(timing.complete_ms) ? `回答完成 ${(timing.complete_ms / 1000).toFixed(2)} 秒` : '';
+  $('#voice-reply-status').textContent = [first, complete, info?.reply_audio].filter(Boolean).join(' · ');
 }
 
 function renderVoiceCapture(info) {
@@ -447,13 +452,17 @@ function renderVoiceCapture(info) {
   $('#voice-frames').textContent = frames && Number.isFinite(peak) ? `${frames} 帧 · 峰值 ${peak.toFixed(1)} dBFS` : '尚未收到有效音频帧';
   $('#voice-partial').textContent = partial || '—';
   $('#voice-last').textContent = last || '—';
+  $('#voice-threshold').textContent = Number.isFinite(info?.min_level_dbfs)
+    ? `${info.min_level_dbfs} dBFS · 句尾等待约 ${(info.endpoint_ms / 1000).toFixed(1)} 秒` : '—';
 
   const canDiagnose = !!info?.available && !info.running;
   const active = !!info?.running && info.phase !== 'off' && info.phase !== 'error';
   const listening = active && info.phase === 'listening';
   const showLevel = listening && hasLevel;
   const problem = info?.phase === 'error' ? info.message || info.reason : '';
-  const note = problem || (active && !device ? '等待麦克风打开' : listening && !hasLevel ? '等待有效音频' : active && !listening ? '收音已暂停' : '');
+  const below = listening && hasLevel && Number.isFinite(info?.min_level_dbfs) && level < info.min_level_dbfs && !info.capture.utterance_active;
+  const note = problem || (active && !device ? '等待麦克风打开' : listening && !hasLevel ? '等待有效音频'
+    : below ? '低于近讲门槛' : active && !listening ? info.message || '收音已暂停' : '');
   const draft = listening ? partial : '';
   const transcript = active ? draft || last || '' : '';
   $('#room-microphone').hidden = !(canDiagnose || active || problem);
@@ -473,7 +482,8 @@ function renderVoiceCapture(info) {
 async function refreshVoiceInputs() {
   if (state.status?.runtime?.presentation !== 'desktop' || voiceChangingInput) return;
   const input = $('#voice-input');
-  input.disabled = true;
+  const sensitivity = $('#voice-sensitivity');
+  input.disabled = sensitivity.disabled = true;
   try {
     const info = await json('/api/voice/input');
     const system = info.devices.find(device => device.default);
@@ -488,12 +498,13 @@ async function refreshVoiceInputs() {
       input.prepend(option(info.selected, '之前选择的麦克风当前不可用', true));
     }
     input.value = info.selected || '';
+    sensitivity.value = info.sensitivity || 'headset';
     $('#voice-input-status').textContent = info.warning || (info.devices.length ? '' : 'Windows 未返回任何输入设备。');
     voiceInputsReady = true;
   } catch (error) {
     $('#voice-input-status').textContent = error.message;
     voiceInputsReady = false;
-  } finally { input.disabled = !voiceInputsReady || voiceRunning; }
+  } finally { input.disabled = sensitivity.disabled = !voiceInputsReady || voiceRunning; }
 }
 
 async function refreshVoice() {
@@ -513,7 +524,7 @@ async function refreshVoice() {
     $('#voice-diagnose').disabled = !info.available || info.running;
     $('#voice-stop').disabled = !info.running;
     $('#voice-input-controls').hidden = !info.capture;
-    $('#voice-input').disabled = !voiceInputsReady || voiceRunning || voiceChangingInput;
+    $('#voice-input').disabled = $('#voice-sensitivity').disabled = !voiceInputsReady || voiceRunning || voiceChangingInput;
     renderVoiceCapture(info);
     voiceSession = info.session_id || null;
     $('#voice-session').hidden = !voiceSession;
@@ -525,11 +536,16 @@ async function refreshVoice() {
   finally { voicePolling = false; }
 }
 $('#voice-input-refresh').addEventListener('click', () => void refreshVoiceInputs());
-$('#voice-input').addEventListener('change', guarded(async () => {
-  voiceChangingInput = true; const input = $('#voice-input'); input.disabled = true;
-  try { await post('/api/voice/input', { device: input.value || null }); }
+async function saveVoiceInput() {
+  voiceChangingInput = true;
+  const input = $('#voice-input'), sensitivity = $('#voice-sensitivity');
+  input.disabled = sensitivity.disabled = true;
+  try { await post('/api/voice/input', { device: input.value || null, sensitivity: sensitivity.value }); }
   finally { voiceChangingInput = false; await refreshVoiceInputs(); }
-}));
+  await refreshVoice();
+}
+$('#voice-input').addEventListener('change', guarded(saveVoiceInput));
+$('#voice-sensitivity').addEventListener('change', guarded(saveVoiceInput));
 async function diagnoseVoice() {
   await post('/api/voice/start', { confirm: true, diagnostic: true }); await refreshVoice();
 }

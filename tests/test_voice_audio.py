@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from assistant.voice import DesktopVoice
+from assistant.voice import DesktopVoice, MIC_LEVELS, VOICE_ENDPOINT_MS
 from assistant.voice_audio import FRAME_BYTES, InputDevice, MicrophoneError, PcmFrames, VoskPhrase, level_dbfs, open_input
 
 
@@ -84,6 +84,20 @@ def test_phrase_keeps_early_onset_shows_partial_and_joins_short_pause():
     assert phrase.partial == '' and len(resets) == 2
 
 
+def test_headset_profile_filters_quiet_speech_and_replies_after_a_short_pause():
+    far = np.full(FRAME_BYTES // 2, 52, dtype='<i2').tobytes()
+    near = np.full(FRAME_BYTES // 2, 6200, dtype='<i2').tobytes()
+    recognizer = SimpleNamespace(Reset=lambda: None, AcceptWaveform=lambda _: False,
+                                 PartialResult=lambda: '{}', FinalResult=lambda: '{"text":"已经说完"}')
+    phrase = VoskPhrase(recognizer, is_speech=lambda *_: True, min_level=MIC_LEVELS['headset'],
+                        endpoint_ms=VOICE_ENDPOINT_MS)
+    assert all(phrase.feed(far) is None for _ in range(150))
+    assert phrase.duration == 0
+    assert all(phrase.feed(frame) is None for frame in [near] * 10 + [far] * 30 + [near] * 10)
+    assert all(phrase.feed(far) is None for _ in range(34))
+    assert phrase.feed(far) == '已经说完'
+
+
 @pytest.mark.parametrize(('precise', 'expected', 'engine'), [
     ('打开 E 盘', '打开 E 盘', 'sensevoice'), ('', '打 开 一 盘'.replace(' ', ''), 'vosk'),
 ])
@@ -122,16 +136,19 @@ def test_float_only_device_is_opened_and_converted_to_vosk_pcm():
 def test_microphone_selection_is_persistent_and_busy_selection_is_rejected(tmp_path, monkeypatch):
     path = tmp_path / 'voice-input.json'
     microphone = 'a' * 24
+    path.write_text(json.dumps({'device': microphone}), encoding='utf-8')
     voice = DesktopVoice('http://localhost', 'fixture', data_dir=tmp_path)
+    assert voice.input_id == microphone and voice.sensitivity == 'headset'
     monkeypatch.setattr(voice, 'inputs', lambda: {'devices': [{'id': microphone, 'selectable': True}]})
-    assert voice.select_input(microphone) == {'selected': microphone}
-    assert json.loads(path.read_text()) == {'device': microphone}
+    assert voice.select_input(microphone, sensitivity='strict') == {'selected': microphone}
+    assert json.loads(path.read_text()) == {'device': microphone, 'sensitivity': 'strict'}
     reopened = DesktopVoice('http://localhost', 'fixture', data_dir=tmp_path)
     assert reopened.input_id == microphone
+    assert reopened.status()['min_level_dbfs'] == MIC_LEVELS['strict']
     voice.thread = SimpleNamespace(is_alive=lambda: True)
     with pytest.raises(ValueError, match='先停止监听'):
         voice.select_input(None)
-    assert json.loads(path.read_text()) == {'device': microphone}
+    assert json.loads(path.read_text()) == {'device': microphone, 'sensitivity': 'strict'}
 
 
 def test_local_diagnosis_keeps_transcript_and_meter_without_dispatch(monkeypatch):
@@ -148,7 +165,7 @@ def test_local_diagnosis_keeps_transcript_and_meter_without_dispatch(monkeypatch
             voice.stop_event.set()
             return '回到桌'
 
-        def feed(self, _):
+        def feed(self, _, *, dbfs=None):
             return '回到桌面'
 
     runner = Thread(target=voice._listen, args=(samples, overflow, None,

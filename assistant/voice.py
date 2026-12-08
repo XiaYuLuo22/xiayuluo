@@ -21,6 +21,8 @@ import httpx
 
 WAKE_NAMES = ("夏鱼洛", "夏雨洛", "夏雨落", "下雨落")
 STOP_WORDS = {"停止对话", "结束对话", "退出语音", "停止监听"}
+VOICE_ENDPOINT_MS = 700
+MIC_LEVELS = {'sensitive': -52, 'headset': -42, 'strict': -34}
 
 
 class VoiceReplyError(ValueError):
@@ -100,9 +102,12 @@ class DesktopVoice:
         self.microphone = None
         self.input_path = Path(data_dir) / 'voice-input.json' if data_dir is not None else None
         self.input_id = None
+        self.sensitivity = 'headset'
         self.input_error = ''
         self.diagnostic = False
         self.capture = {}
+        self.reply_timing = {}
+        self.reply_audio = ''
         self._load_input()
         self.autostart = autostart
         self.autostart_attempted = False
@@ -125,10 +130,15 @@ class DesktopVoice:
         try:
             if self.input_path.stat().st_size > 1024:
                 raise ValueError('oversize')
-            self.input_id = json.loads(self.input_path.read_text(encoding='utf-8'))['device']
+            config = json.loads(self.input_path.read_text(encoding='utf-8'))
+            self.input_id = config['device']
             if self.input_id is not None and (not isinstance(self.input_id, str)
                                               or not re.fullmatch(r'[a-f0-9]{24}', self.input_id)):
                 raise ValueError('invalid device')
+            sensitivity = config.get('sensitivity', 'headset')
+            if sensitivity not in MIC_LEVELS:
+                raise ValueError('invalid sensitivity')
+            self.sensitivity = sensitivity
         except (OSError, ValueError, KeyError, TypeError):
             self.input_id = None
             self.input_error = '麦克风设置无法读取，请重新选择输入设备。'
@@ -142,14 +152,17 @@ class DesktopVoice:
         counts = {}
         for device in devices:
             counts[device.id] = counts.get(device.id, 0) + 1
-        return {'selected': self.input_id, 'warning': self.input_error, 'devices': [
+        return {'selected': self.input_id, 'sensitivity': self.sensitivity, 'warning': self.input_error, 'devices': [
             {**device.public(), 'default': device.index == default, 'selectable': counts[device.id] == 1}
             for device in devices]}
 
-    def select_input(self, device_id):
+    def select_input(self, device_id, *, sensitivity=None):
         with self.lock:
             if self.thread and self.thread.is_alive():
-                raise ValueError('请先停止监听，再更换麦克风。')
+                raise ValueError('请先停止监听，再调整麦克风。')
+            sensitivity = self.sensitivity if sensitivity is None else sensitivity
+            if sensitivity not in MIC_LEVELS:
+                raise ValueError('收音灵敏度无效。')
             if device_id is not None and not any(device['id'] == device_id and device['selectable']
                                                  for device in self.inputs()['devices']):
                 raise ValueError('该麦克风不存在或名称重复，请刷新列表后重新选择。')
@@ -159,7 +172,7 @@ class DesktopVoice:
                     with NamedTemporaryFile(mode='w', encoding='utf-8', dir=self.input_path.parent,
                                             prefix='.voice-input-', delete=False) as output:
                         temporary = Path(output.name)
-                        json.dump({'device': device_id}, output)
+                        json.dump({'device': device_id, 'sensitivity': sensitivity}, output)
                     temporary.replace(self.input_path)
                 except OSError as error:
                     raise ValueError('无法保存麦克风设置。') from error
@@ -167,6 +180,7 @@ class DesktopVoice:
                     if temporary is not None:
                         temporary.unlink(missing_ok=True)
             self.input_id = device_id
+            self.sensitivity = sensitivity
             self.input_error = ''
             return {'selected': self.input_id}
 
@@ -201,17 +215,24 @@ class DesktopVoice:
             self.phase, self.message = "listening", "可以直接说话，无需唤醒词；完整识别文字将用于只读问答。"
         return True
 
-    def _speak(self, text):
-        if self.speech is None or self.stop_event.is_set():
+    def _speak(self, text, *, generation=None):
+        if self.stop_event.is_set():
+            return
+        if self.speech is None:
+            self.reply_audio = '文字已回复。本机朗读尚未就绪。'
             return
         try:
-            ticket = self.speech.say(text, source='voice')
-        except ValueError:
-            return  # A muted/unavailable speaker never silently opens another TTS path.
+            options = {'expected_generation': generation} if generation is not None else {}
+            ticket = self.speech.say(text, source='voice', **options)
+        except ValueError as error:
+            self.reply_audio = '文字已回复。' + str(error)
+            return
+        self.phase, self.message = 'speaking', '正在朗读，暂停识别以避免回声。'
         while not ticket.done.wait(.03):
             if self.stop_event.is_set():
                 self.speech.stop(source='voice')
                 return
+        self.reply_audio = ticket.error or ('朗读已停止。' if ticket.cancelled else '已朗读回复。')
 
     def available(self):
         if self.platform != "win32":
@@ -220,7 +241,7 @@ class DesktopVoice:
             return False, '缺少语音依赖，请安装 .[app,desktop,voice] 或使用含语音的新版安装包。'
         if not (self.model / "am/final.mdl").is_file():
             return False, "缺少官方离线中文模型，请先运行 tools/prepare_voice_model.py。"
-        return True, "开启后无需唤醒词；本地完整识别的文字将发送至 Codex 只读问答，旁人的话也可能被识别。"
+        return True, "已满足本机语音条件。通过收音门槛的完整转写会自动发给 Codex。"
 
     def status(self):
         available, reason = self.available()
@@ -229,7 +250,8 @@ class DesktopVoice:
                 "mode": "conversation", "wake_word": None, "follow_up_seconds": None,
                 "autostart": self.autostart, "autostart_attempted": self.autostart_attempted,
                 "diagnostic": self.diagnostic, "engine": self.engine, "engine_note": self.engine_note,
-                "capture": dict(self.capture)}
+                "capture": dict(self.capture), "min_level_dbfs": MIC_LEVELS[self.sensitivity],
+                "endpoint_ms": VOICE_ENDPOINT_MS, "reply_timing": dict(self.reply_timing), "reply_audio": self.reply_audio}
 
     def app_opened(self):
         """Called by the native window, never by headless service/UI polling."""
@@ -258,6 +280,8 @@ class DesktopVoice:
             self.stop_event = Event()
             self.diagnostic = diagnostic
             self.capture = {}
+            self.reply_timing = {}
+            self.reply_audio = ''
             if self.speech is not None:
                 self.speech.block_background(True)
             self.phase, self.message = "starting", "正在加载离线模型和麦克风…"
@@ -281,50 +305,74 @@ class DesktopVoice:
             connection.close()
         self.phase, self.message = "off", "语音已停止；本次打开不自动重启，重新打开 App 后再尝试待命。"
 
+    @staticmethod
+    def _request_error(response, fallback):
+        try:
+            detail = response.json().get('detail')
+        except (ValueError, AttributeError):
+            detail = None
+        return VoiceReplyError(detail if isinstance(detail, str) and 0 < len(detail) <= 240 else fallback)
+
     def _request(self, client, path, body=None):
         response = client.request("GET" if body is None else "POST", self.url + "/api/" + path, json=body)
         if response.status_code >= 400:
-            raise ValueError("对话请求失败，请检查电脑聊天配置后重试；不会自动重发。")
+            raise self._request_error(response, '语音对话请求失败，请检查电脑聊天配置后重试。')
         return response.json()
 
     def _chat(self, client, prompt):
         if not self.session:
             self.session = self._request(client, "sessions", {})["id"]
         text, done, pending = [], False, False
-        with client.stream("POST", self.url + "/api/chat",
-                           json={"session_id": self.session, "message": prompt, "mode": "chat",
-                                 **({"voice_token": self.voice_token} if self.voice_token else {})}) as response:
-            if response.status_code != 200:
-                raise ValueError("对话请求失败；请查看聊天配置，不会自动重发。")
-            self.connection = response
-            for line in response.iter_lines():
-                if self.stop_event.is_set():
-                    return ""
-                if len(line) > 65536:
-                    raise ValueError("回复事件过大，已停止。")
-                if not line.startswith("data:"):
-                    continue
-                event = json.loads(line[5:].strip())
-                if event.get("type") == "error":
-                    from .tools import CodexFailure
-                    message = CodexFailure.MESSAGES.get(event.get('code'), '本轮回复失败；请在聊天页查看详情。')
-                    raise VoiceReplyError(message)
-                if event.get("type") == "text":
-                    text.append(event.get("text", ""))
-                    if sum(map(len, text)) > 100000:
-                        raise ValueError("回复过长，已停止。")
-                if event.get("type") == "action":
-                    pending = True
-                if event.get("type") == "done":
-                    done = True
+        started, length = time.monotonic(), 0
+        try:
+            with client.stream("POST", self.url + "/api/chat",
+                               json={"session_id": self.session, "message": prompt, "mode": "chat",
+                                     **({"voice_token": self.voice_token} if self.voice_token else {})}) as response:
+                if response.status_code != 200:
+                    response.read()
+                    raise self._request_error(response, '语音对话请求失败，请查看聊天配置后重试。')
+                self.connection = response
+                self.message = '问题已送达，正在等待 Codex 回复。'
+                for line in response.iter_lines():
+                    if self.stop_event.is_set():
+                        return ""
+                    if len(line) > 65536:
+                        raise VoiceReplyError('回复事件过大，已停止。')
+                    if not line.startswith("data:"):
+                        continue
+                    event = json.loads(line[5:].strip())
+                    kind = event.get("type")
+                    if kind == "error":
+                        from .tools import CodexFailure
+                        message = CodexFailure.MESSAGES.get(event.get('code'), '本轮回复失败，请在语音对话里查看。')
+                        raise VoiceReplyError(message)
+                    if kind == "text":
+                        part = event.get("text", "")
+                        if part.strip() and 'first_text_ms' not in self.reply_timing:
+                            self.reply_timing['first_text_ms'] = round((time.monotonic() - started) * 1000)
+                            self.message = '已收到回答，稍后朗读完整回复。'
+                        text.append(part)
+                        length += len(part)
+                        if length > 100000:
+                            raise VoiceReplyError('回复过长，已停止。')
+                    if kind == "action":
+                        pending = True
+                    if kind == "done":
+                        done = True
+                        self.reply_timing['complete_ms'] = round((time.monotonic() - started) * 1000)
+                        break
+        finally:
             self.connection = None
         if not done:
-            raise ValueError("对话连接中断，不会自动重发。")
+            raise VoiceReplyError('语音对话连接中断，请重试。')
         if pending:
             # Approval and tool execution remain in the desktop interface.
             self.phase, self.message = "approval", "请到电脑待确认任务批准，本轮不会自动执行。"
             return "本轮需要你在电脑待确认任务中批准。批准后的回答请查看聊天记录。"
-        return "".join(text) or "本轮没有可朗读的回复。"
+        reply = "".join(text).strip()
+        if not reply:
+            raise VoiceReplyError('本轮没有收到可朗读的正文。')
+        return reply
 
     def _heartbeat(self, halt, lease_token):
         with httpx.Client(headers={'X-Assistant-Token': self.token}, trust_env=False, timeout=5) as pulse:
@@ -385,7 +433,7 @@ class DesktopVoice:
                 self.capture.update(frames=self.capture['frames'] + 1,
                                     level_dbfs=max(dbfs, (old_level if old_level is not None else SILENCE_DBFS) - 3),
                                     peak_dbfs=max(dbfs, peak if peak is not None else SILENCE_DBFS))
-                transcript = phrase.feed(frame)
+                transcript = phrase.feed(frame, dbfs=dbfs)
                 self.capture['partial'] = phrase.partial
                 self.capture['utterance_active'] = bool(getattr(phrase, 'duration', 0) or getattr(phrase, 'voiced', 0))
                 if transcript is None:
@@ -403,12 +451,14 @@ class DesktopVoice:
                     self.stop_event.set()
                     break
                 self.capture['level_dbfs'] = None
-                self.phase, self.message = 'thinking', '正在进行只读语音问答；回答时暂停识别。'
+                self.reply_timing = {}
+                self.reply_audio = ''
+                generation_at_question = self.speech.status()['generation'] if self.speech is not None else None
+                self.phase, self.message = 'thinking', '已完成转写，正在发送这句话。'
                 reply = self._chat(client, prompt)
                 if self.stop_event.is_set():
                     break
-                self.phase, self.message = 'speaking', '正在朗读，暂停识别以避免回声。'
-                self._speak(reply)
+                self._speak(reply, generation=generation_at_question)
                 reset_audio()
                 generation = self.speech_generation
                 self._resume_input(stream)
@@ -437,7 +487,8 @@ class DesktopVoice:
                     self.engine_note = 'SenseVoice 加载失败，当前使用 Vosk。'
                 else:
                     self.engine = 'sensevoice'
-            phrase = VoskPhrase(vosk.KaldiRecognizer(model, ASR_RATE), final_decoder=final_decoder)
+            phrase = VoskPhrase(vosk.KaldiRecognizer(model, ASR_RATE), final_decoder=final_decoder,
+                                min_level=MIC_LEVELS[self.sensitivity], endpoint_ms=VOICE_ENDPOINT_MS)
             if self.stop_event.is_set():
                 return
             samples = Queue(maxsize=64)
