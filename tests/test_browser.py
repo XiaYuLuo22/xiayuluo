@@ -1493,7 +1493,7 @@ def test_browser_proactive_is_opt_in_independent_and_explains_privacy(page, brow
     content = page.locator('.settings-card').filter(has=page.locator('#proactive-setting'))
     playwright_api.expect(content).to_contain_text('密码窗口会尽力跳过，但无法识别所有敏感内容')
     playwright_api.expect(content).to_contain_text('不会自动点击或执行工具')
-    playwright_api.expect(page.locator('#voice-start')).to_have_text('手动开启语音对话')
+    playwright_api.expect(page.locator('#voice-start')).to_have_text('开启语音对话')
     voice = page.locator('.settings-card').filter(has=page.locator('#voice-status'))
     playwright_api.expect(voice).to_contain_text('不用先叫名字')
     playwright_api.expect(voice).to_contain_text('旁人或电视声音也可能被识别')
