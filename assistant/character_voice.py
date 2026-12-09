@@ -46,7 +46,6 @@ class CharacterVoice:
         return samples * (gain * self.volume)
 
     def speak(self, text, cancelled):
-        import numpy as np
         import sounddevice as sd
         import soxr
 
@@ -66,24 +65,12 @@ class CharacterVoice:
                     stream, rate, channels = _open_output(sd, self.sample_rate)
                 if rate != self.sample_rate:
                     samples = soxr.resample(samples, self.sample_rate, rate, quality='LQ')
-                if channels == 2:
-                    samples = np.repeat(samples, 2)
-                block = max(1, rate // 40) * channels
-                for offset in range(0, len(samples), block):
-                    if cancelled():
-                        return
-                    stream.write(samples[offset:offset + block].astype('<f4', copy=False).tobytes())
+                _write_output(stream, samples, rate, channels, cancelled)
             if stream is None and not cancelled():
                 raise ValueError('离线声音没有生成可播放的音频。')
         finally:
             if stream is not None:
-                try:
-                    if cancelled():
-                        stream.abort()
-                    else:
-                        stream.stop()
-                finally:
-                    stream.close()
+                _close_output(stream, cancelled())
 
 
 def _open_output(sd, sample_rate):
@@ -102,4 +89,24 @@ def _open_output(sd, sample_rate):
                 return stream, rate, channels
             except sd.PortAudioError:
                 continue
-    raise ValueError('Windows 当前的默认输出设备无法播放离线声音。')
+    raise ValueError('Windows 当前的默认输出设备无法播放声音。')
+
+
+def _write_output(stream, samples, rate, channels, cancelled):
+    if channels == 2:
+        samples = samples.repeat(2)
+    block = max(1, rate // 40) * channels
+    for offset in range(0, len(samples), block):
+        if cancelled():
+            return
+        stream.write(samples[offset:offset + block].astype('<f4', copy=False).tobytes())
+
+
+def _close_output(stream, aborted):
+    try:
+        if aborted:
+            stream.abort()
+        else:
+            stream.stop()
+    finally:
+        stream.close()

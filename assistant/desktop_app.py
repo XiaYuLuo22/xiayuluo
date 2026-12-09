@@ -117,6 +117,7 @@ class LocalService:
         self.app.state.presentation = "desktop"
         self.app.state.config_file = str(config_file) if config_file else ""
         self.speech_data_dir = settings.data_dir
+        self.azure_speech = settings.azure_speech
         self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.listener.bind(("127.0.0.1", settings.port if settings.mobile_enabled else 0))
         self.port = self.listener.getsockname()[1]
@@ -150,7 +151,7 @@ class LocalService:
                             from .voice import DesktopVoice
                             # Owned loopback service only; never write its token to disk/logs.
                             bootstrap = client.get(self.url + "/api/bootstrap").json()
-                            self.app.state.speech = NativeSpeech(self.speech_data_dir)
+                            self.app.state.speech = NativeSpeech(self.speech_data_dir, azure=self.azure_speech)
                             self.app.state.voice = DesktopVoice(self.url, bootstrap["token"], autostart=self.voice_autostart,
                                                                 speech=self.app.state.speech, data_dir=self.speech_data_dir)
                             return self

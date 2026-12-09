@@ -68,8 +68,7 @@ async function connectCodex(refresh = false) {
 }
 $('#connect-codex').addEventListener('click', guarded(() => connectCodex(true)));
 
-// Native speech is separate from microphone/voice-lease authorization. No Web
-// speech/network fallback, and no playback triggered by rendering old history.
+// Native reply playback uses the saved voice and only reads newly completed replies.
 let speechState = { available: false, enabled: false, speaking: false, generation: 0 };
 let speechKnown = false, speechChanging = false, speechVersion = 0;
 function renderSpeech() {
@@ -164,11 +163,24 @@ $('#room-stop-speaking').addEventListener('click', () => void stopSpeech());
 
 let speechVoices = [], speechProfileDirty = false, speechVoicesLoading = false;
 const nativeControlOwner = () => localTrainingOwner() && state.status?.runtime?.presentation === 'desktop';
+const selectingAzureSpeech = voice => speechState.azure_speech?.voice_id === voice && voice !== speechState.voice_id;
+function setSpeechVoices(items) {
+  const select = $('#speech-voice'), selected = select.value;
+  speechVoices = items;
+  select.replaceChildren();
+  for (const voice of items) {
+    const option = el('option', '', voice.name); option.value = voice.id; select.append(option);
+  }
+  if (!items.length) { const option = el('option', '', '没有可用的音色'); option.value = ''; select.append(option); }
+  if (items.some(voice => voice.id === selected)) select.value = selected;
+  else if (items.some(voice => voice.id === speechState.voice_id)) select.value = speechState.voice_id;
+}
 function renderSpeechProfile() {
   const owner = localTrainingOwner();
   $('#speech-personalization').hidden = !owner;
   const ready = owner && nativeControlOwner() && speechKnown && speechState.available;
   const disabled = !ready || speechChanging || speechVoicesLoading;
+  if (ready && !speechVoices.length && speechState.voices?.length) setSpeechVoices(speechState.voices);
   for (const id of ['speech-voice', 'speech-rate', 'speech-volume', 'speech-voices-refresh', 'speech-profile-save']) $("#" + id).disabled = disabled;
   $('#speech-profile-preview').disabled = disabled || !speechState.enabled || speechProfileDirty;
   $('#speech-profile-stop').disabled = !owner || !speechKnown || (!speechState.speaking && speechState.phase !== 'queued');
@@ -177,12 +189,15 @@ function renderSpeechProfile() {
     $('#speech-volume').value = Number.isFinite(speechState.volume) ? Math.round(speechState.volume * 100) : 100;
     if (typeof speechState.voice_id === 'string') {
       if (![...$('#speech-voice').options].some(option => option.value === speechState.voice_id)) {
-        const option = el('option', '', speechState.voice_name || '当前本地音色'); option.value = speechState.voice_id; $('#speech-voice').append(option);
+        const option = el('option', '', speechState.voice_name || '当前音色'); option.value = speechState.voice_id; $('#speech-voice').append(option);
       }
       $('#speech-voice').value = speechState.voice_id;
     }
   }
-  if (!ready && !speechVoicesLoading) $('#speech-profile-status').textContent = speechState.reason || '请在 Windows 桌面 App 中使用本地音色。';
+  $('#speech-azure').hidden = !ready || !speechState.azure_speech;
+  $('#speech-azure-status').textContent = speechState.azure_speech?.message || '';
+  $('#speech-profile-save').textContent = selectingAzureSpeech($('#speech-voice').value) ? '启用微软晓伊' : '保存语音设置';
+  if (!ready && !speechVoicesLoading) $('#speech-profile-status').textContent = speechState.reason || '请在 Windows 桌面 App 中选择音色。';
   if (ready && !speechProfileDirty && speechState.voice_name) $('#speech-profile-status').textContent = speechState.voice_name;
 }
 for (const id of ['speech-voice', 'speech-rate', 'speech-volume']) $("#" + id).addEventListener('input', () => {
@@ -195,15 +210,9 @@ $('#speech-voices-refresh').addEventListener('click', guarded(async () => {
   try {
     const result = await json('/api/speech/voices');
     if (!Array.isArray(result.items) || result.items.length > 128 || result.items.some(item =>
-      !item || typeof item.id !== 'string' || !item.id || item.id.length > 2000 || typeof item.name !== 'string' || item.name.length > 500)) throw new Error('本地音色列表格式无效。');
-    const selected = $('#speech-voice').value;
-    speechVoices = result.items;
-    $('#speech-voice').replaceChildren();
-    for (const voice of speechVoices) { const option = el('option', '', voice.name); option.value = voice.id; $('#speech-voice').append(option); }
-    if (!speechVoices.length) { const option = el('option', '', '没有可用的系统声音'); option.value = ''; $('#speech-voice').append(option); }
-    if (speechVoices.some(voice => voice.id === selected)) $('#speech-voice').value = selected;
-    else if (speechVoices.some(voice => voice.id === speechState.voice_id)) $('#speech-voice').value = speechState.voice_id;
-    $('#speech-profile-status').textContent = speechVoices.length ? `找到 ${speechVoices.length} 个本地音色。` : '当前没有可用的本地音色。';
+      !item || typeof item.id !== 'string' || !item.id || item.id.length > 2000 || typeof item.name !== 'string' || item.name.length > 500)) throw new Error('音色列表格式无效。');
+    setSpeechVoices(result.items);
+    $('#speech-profile-status').textContent = speechVoices.length ? `找到 ${speechVoices.length} 个音色。` : '当前没有可用的音色。';
   } finally { speechVoicesLoading = false; renderSpeechProfile(); }
 }));
 $('#speech-profile-save').addEventListener('click', guarded(async () => {
@@ -211,10 +220,12 @@ $('#speech-profile-save').addEventListener('click', guarded(async () => {
   const rate = Number($('#speech-rate').value), volume = Number($('#speech-volume').value);
   if (!Number.isInteger(rate) || rate < 80 || rate > 300 || !$('#speech-volume').value.trim() || !Number.isFinite(volume) || volume < 0 || volume > 100) throw new Error('语速需为80–300的整数，音量需在0–100%。');
   const voice = $('#speech-voice').value, version = ++speechVersion;
+  const confirmAzure = selectingAzureSpeech(voice);
   speechChanging = true; renderSpeech();
   try {
-    const info = await post('/api/speech', { enabled: speechState.enabled, ...(voice ? { voice_id: voice } : {}), rate, volume: volume / 100 });
-    if (version === speechVersion) { speechProfileDirty = false; acceptSpeech(info); $('#speech-profile-status').textContent = '本地音色、语速和音量已保存；可点击试听。'; }
+    const info = await post('/api/speech', { enabled: confirmAzure || speechState.enabled,
+      ...(voice ? { voice_id: voice } : {}), ...(confirmAzure ? { confirm_azure: true } : {}), rate, volume: volume / 100 });
+    if (version === speechVersion) { speechProfileDirty = false; acceptSpeech(info); $('#speech-profile-status').textContent = '音色、语速和音量已保存，可点击试听。'; }
     else await refreshSpeech();
   } catch (error) { await refreshSpeech(); throw error; }
   finally { speechChanging = false; renderSpeech(); }

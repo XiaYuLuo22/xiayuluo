@@ -128,6 +128,7 @@ class SpeechRequest(Payload):
     voice_id: str | None = Field(default=None, max_length=2000)
     rate: int | None = Field(default=None, strict=True, ge=80, le=300)
     volume: float | None = Field(default=None, strict=True, ge=0, le=1, allow_inf_nan=False)
+    confirm_azure: bool = Field(default=False, strict=True)
 
 
 class AutonomyGoalRequest(Payload):
@@ -772,9 +773,13 @@ def create_app(settings=None, *, memory=None, transport=None):
         speech = local_speech(request)
         if app.state.updating and body.enabled:
             raise HTTPException(409, "更新期间不能开启朗读。")
+        if body.confirm_azure and not app.state.native_window_open:
+            raise HTTPException(403, '请在 Windows App 的声音设置启用微软晓伊。')
         try:
             preferences = {key: value for key, value in {'rate': body.rate, 'volume': body.volume}.items()
                            if value is not None}
+            if body.confirm_azure:
+                preferences['confirm_azure'] = True
             await asyncio.to_thread(speech.configure, body.enabled, body.voice_id, **preferences)
             return speech.status()
         except ValueError as error:

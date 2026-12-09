@@ -1167,6 +1167,49 @@ def attach_speech(page, app):
     return native
 
 
+def test_desktop_xiaoyi_selection_discloses_text_and_requires_enable_before_preview(browser_app):
+    from assistant.azure_speech import AZURE_VOICE_ID, AZURE_VOICE_NAME
+    from test_speech_api import SpeechStub
+
+    class Speech(SpeechStub):
+        def __init__(self):
+            super().__init__()
+            self.enabled = False
+            self.consents = []
+
+        def status(self):
+            return {**super().status(), 'voice_name': AZURE_VOICE_NAME if self.consents else '系统中文声音',
+                    'voices': [{'id': 'system-zh', 'name': '系统中文声音'}, {'id': AZURE_VOICE_ID, 'name': AZURE_VOICE_NAME}],
+                    'azure_speech': {'voice_id': AZURE_VOICE_ID, 'ready': True, 'message': '已读取 Azure Speech 配置。'}}
+
+        def configure(self, enabled, voice_id=None, *, rate=None, volume=None, confirm_azure=False):
+            assert enabled and confirm_azure and voice_id == AZURE_VOICE_ID
+            self.consents.append(voice_id)
+            self.enabled, self.voice_id = enabled, voice_id
+            self.generation += 1
+
+    _, app = browser_app
+    native = Speech()
+    app.state.presentation = 'desktop'
+    app.state.native_window_open = True
+    app.state.greeting_claimed = True
+    app.state.speech = native
+    with browser_room(browser_app) as page:
+        page.locator('[data-view="settings"]').click()
+        page.locator('#speech-profile-details summary').click()
+        playwright_api.expect(page.locator('#speech-azure')).to_contain_text('发送给微软')
+        page.locator('#speech-voice').select_option(AZURE_VOICE_ID)
+        playwright_api.expect(page.locator('#speech-profile-preview')).to_be_disabled()
+        playwright_api.expect(page.locator('#speech-profile-save')).to_have_text('启用微软晓伊')
+        assert not native.consents and not native.calls
+        page.locator('#speech-profile-save').click()
+        playwright_api.expect(page.locator('#speech-profile-preview')).to_be_enabled()
+        assert native.consents == [AZURE_VOICE_ID] and not native.calls
+        page.locator('#speech-profile-preview').click()
+        playwright_api.expect(page.locator('#speech-profile-stop')).to_be_enabled()
+        assert len(native.calls) == 1 and native.calls[0][0].startswith('你好，我是夏鱼洛。')
+
+
 def test_reply_speech_automatically_reads_new_answer_without_microphone_and_not_history(page, browser_app):
     _, app = browser_app
     native = attach_speech(page, app)

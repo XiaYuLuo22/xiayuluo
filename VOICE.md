@@ -38,6 +38,8 @@ App 在房间打招呼。系统中文朗读可用且麦克风未占用时，Wind
 
 Windows 安装包内置「夏鱼洛 · 清亮普通话」，由 MeloTTS 中文与英文模型在本机生成，可以在设置中试听。已选 Windows SAPI 音色和语速、音量保存在本机 `speech.json`。角色音色和 SAPI 都由独立线程播放。Android 使用系统本地音色。 [MeloTTS 来源与许可](https://github.com/myshell-ai/MeloTTS)
 
+Windows 也支持微软晓伊 `zh-CN-XiaoyiNeural`。在配置目录的 `.env` 填写 Azure Speech 资源的 `AZURE_SPEECH_REGION`（如 `eastasia`）和 `AZURE_SPEECH_KEY`，重启后在「设置 → 夏鱼洛的声音 → 选择音色、语速与音量」选择微软晓伊并点击「启用微软晓伊」。启用后，微软收到待朗读的文字，包括试听和出声的陪伴内容。合成用量由该 Azure Speech 资源计费。 [微软 REST 接口](https://learn.microsoft.com/azure/ai-services/speech-service/rest-text-to-speech) · [Azure Speech 价格](https://azure.microsoft.com/pricing/details/cognitive-services/speech-services/)
+
 Windows 麦克风开启期间，问候和主动提示显示在界面，避免打断正在识别的句子。普通回复播放时暂停输入并重置识别器，尾音结束后只恢复仍有效的监听。手动停止麦克风不会被朗读结束重新开启；停止麦克风不会关闭普通文字朗读。代码/链接不逐字读；长回复按平台限长并提示全文仍在聊天中。Windows 清理后最多 3000 字，手机普通文字清理后最多约 8000 字；手机语音问答当前最多读前 1800 字。
 
 ## 隐私与系统边界

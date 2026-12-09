@@ -283,6 +283,9 @@ def verify(executable, version, evidence=None):
                 speech = client.get('/api/speech').raise_for_status().json()
                 if not speech['available'] or speech['engine'] != 'character':
                     raise RuntimeError(f'The installed app did not select the bundled character voice: {speech["message"]}')
+                azure_speech = speech.get('azure_speech', {})
+                if azure_speech.get('voice_id') != 'azure-speech-xiaoyi' or azure_speech.get('ready') is not False:
+                    raise RuntimeError('The installed app did not show unconfigured Azure Speech settings.')
                 change_mode(client, user32, handle, enabled=False)
                 original = window_status(user32, handle)
                 change_mode(client, user32, handle, enabled=True)
@@ -318,6 +321,7 @@ def verify(executable, version, evidence=None):
                 wait_for_companion(client, FOLLOW_UP)
             report['companion_memory_after_restart'] = 'passed'
             report['bundled_character_voice'] = 'ready'
+            report['azure_speech'] = 'available to configure; local voice selected'
             return report
         except Exception as error:
             log = directory / 'memory/desktop.log'

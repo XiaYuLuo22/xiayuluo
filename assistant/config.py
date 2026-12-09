@@ -1,9 +1,11 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import os
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from dotenv import load_dotenv
+from dotenv.main import DotEnv
+
+from .azure_speech import AzureSpeechConfig
 
 
 @dataclass(frozen=True)
@@ -24,6 +26,7 @@ class Settings:
     training_dir: str = ''
     cloud_sync_url: str = ''
     cloud_sync_device_token: str = ''
+    azure_speech: AzureSpeechConfig = field(default_factory=AzureSpeechConfig, repr=False)
 
     def chat_source(self, preference=None):
         selection = self.chat_provider if preference in (None, 'auto') else preference
@@ -32,7 +35,13 @@ class Settings:
     @classmethod
     def load(cls, env_file=None):
         # Only read the selected project's .env, never search parent directories.
-        load_dotenv(Path(env_file) if env_file is not None else Path.cwd() / ".env")
+        path = Path(env_file) if env_file is not None else Path.cwd() / '.env'
+        disabled = os.getenv('PYTHON_DOTENV_DISABLED', '').lower() in {'1', 'true', 't', 'yes', 'y', 'on'}
+        values = {} if disabled else DotEnv(path, encoding='utf-8', override=False).dict()
+        for name, value in values.items():
+            # Keep this credential out of child processes started by the app.
+            if value is not None and name not in {'AZURE_SPEECH_KEY', 'AZURE_SPEECH_REGION'}:
+                os.environ.setdefault(name, value)
         settings = cls(
             api_key=os.getenv("ASSISTANT_MODEL_KEY") or os.getenv("OPENAI_API_KEY", ""),
             api_base=os.getenv("OPENAI_BASE_URL", cls.api_base).rstrip("/"),
@@ -50,6 +59,10 @@ class Settings:
             training_dir=os.getenv('ASSISTANT_TRAINING_DIR', '').strip(),
             cloud_sync_url=os.getenv('CLOUD_SYNC_URL', '').strip(),
             cloud_sync_device_token=os.getenv('CLOUD_SYNC_DEVICE_TOKEN', '').strip(),
+            azure_speech=AzureSpeechConfig(
+                region=(values.get('AZURE_SPEECH_REGION') or '').strip().lower(),
+                key=(values.get('AZURE_SPEECH_KEY') or '').strip(),
+            ),
         )
         url = urlsplit(settings.api_base)
         if url.scheme not in {"http", "https"} or not url.hostname or url.username:
