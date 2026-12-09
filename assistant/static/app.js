@@ -446,10 +446,18 @@ function renderRoomVoice(info) {
   const usedFallback = info?.engine === 'sensevoice' && info.capture?.last_text && info.capture.final_engine === 'vosk';
   engine.textContent = info?.engine_note || (usedFallback ? '本句使用 Vosk 备用转写' : info?.engine === 'sensevoice'
     ? '本机转写 · SenseVoice 最终稿，Vosk 临时稿' : '本机转写 · Vosk');
+  const startup = info?.startup_timing || {};
+  const startupStatus = $('#voice-startup-status');
+  const opened = Number.isFinite(startup.device_open_ms) ? `开启到设备打开 ${(startup.device_open_ms / 1000).toFixed(2)} 秒` : '';
+  const input = Number.isFinite(startup.first_audio_ms) ? `开启到首帧 ${(startup.first_audio_ms / 1000).toFixed(2)} 秒` : '';
+  startupStatus.textContent = [opened, input, startup.vosk_cached ? '已复用识别模型' : ''].filter(Boolean).join(' · ');
+  startupStatus.hidden = !startupStatus.textContent;
   const timing = info?.reply_timing || {};
+  const started = Number.isFinite(timing.codex_turn_started_ms) ? `发出到 Codex 开始 ${(timing.codex_turn_started_ms / 1000).toFixed(2)} 秒` : '';
   const first = Number.isFinite(timing.first_text_ms) ? `发出到首段 ${(timing.first_text_ms / 1000).toFixed(2)} 秒` : '';
   const complete = Number.isFinite(timing.complete_ms) ? `回答完成 ${(timing.complete_ms / 1000).toFixed(2)} 秒` : '';
-  $('#voice-reply-status').textContent = [first, complete, info?.reply_audio].filter(Boolean).join(' · ');
+  const stopped = Number.isFinite(timing.stopped_ms) ? `本轮结束 ${(timing.stopped_ms / 1000).toFixed(2)} 秒` : '';
+  $('#voice-reply-status').textContent = [started, first, complete, stopped, info?.reply_audio].filter(Boolean).join(' · ');
 }
 
 function renderVoiceCapture(info) {
@@ -472,7 +480,8 @@ function renderVoiceCapture(info) {
   const showLevel = listening && hasLevel;
   const problem = info?.phase === 'error' ? info.message || info.reason : '';
   const below = listening && hasLevel && Number.isFinite(info?.min_level_dbfs) && level < info.min_level_dbfs && !info.capture.utterance_active;
-  const note = problem || (active && !device ? '等待麦克风打开' : listening && !hasLevel ? '等待有效音频'
+  const note = problem || info?.reply_error || (active && info.phase === 'starting' ? info.message || '等待麦克风打开'
+    : active && !device ? '等待麦克风打开' : listening && !hasLevel ? '等待有效音频'
     : below ? '低于近讲门槛' : info?.phase === 'thinking' ? info.message : active && !listening ? '收音已暂停' : '');
   const draft = listening ? partial : '';
   const transcript = active ? draft || last || '' : '';

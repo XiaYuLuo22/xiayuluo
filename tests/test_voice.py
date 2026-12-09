@@ -3,6 +3,7 @@ from contextlib import nullcontext
 from importlib.machinery import ModuleSpec
 from pathlib import Path
 import sys
+import time
 import zipfile
 from queue import Queue
 from threading import Event, Thread
@@ -104,8 +105,10 @@ def test_conversation_stop_closes_gate_without_wake_rearm(command):
     assert gate.feed('稍后这句也不发送') == ('ignore', '')
 
 
-def test_running_voice_uses_no_wake_gate_and_revokes_when_ended(monkeypatch):
+@pytest.mark.parametrize('timeout_first', [False, True])
+def test_running_voice_uses_no_wake_gate_and_revokes_when_ended(monkeypatch, timeout_first):
     calls, replies = [], []
+    phrases = ['今天星期几', '再说一句', '结束对话'] if timeout_first else ['今天星期几', '结束对话']
 
     class Stream:
         def __init__(self, *, callback, **kwargs):
@@ -116,6 +119,8 @@ def test_running_voice_uses_no_wake_gate_and_revokes_when_ended(monkeypatch):
         def stop(self):
             calls.append('pause microphone')
         def start(self):
+            if voice.reply_error:
+                calls.append(('resumed', voice.reply_error))
             self.callback(b'\x12' * (FRAME_BYTES * 4) + bytes(FRAME_BYTES * 50), 54 * 320, None, None)
 
     class Recognizer:
@@ -127,7 +132,7 @@ def test_running_voice_uses_no_wake_gate_and_revokes_when_ended(monkeypatch):
             return '{}'
         def FinalResult(self):
             self.count += 1
-            return json.dumps({'text': '今天星期几' if self.count == 1 else '结束对话'})
+            return json.dumps({'text': phrases[self.count - 1]})
         def Reset(self):
             pass
 
@@ -141,9 +146,11 @@ def test_running_voice_uses_no_wake_gate_and_revokes_when_ended(monkeypatch):
         def request(self, method, url, *, json):
             calls.append((method, url, json))
             return httpx.Response(200, json={'session_id': 'a' * 32, 'voice_token': 'fixture-lease'})
-        def stream(self, method, url, *, json):
+        def stream(self, method, url, *, json, timeout):
             assert url.endswith('/api/chat') and json['voice_token'] == 'fixture-lease'
             replies.append(json['message'])
+            if timeout_first and len(replies) == 1:
+                return nullcontext(httpx.Response(200, text='data: {"type":"error","code":"first_text_timeout"}\n\n'))
             return nullcontext(httpx.Response(200, text='data: {"type":"text","text":"星期五"}\n\n'
                                                        'data: {"type":"done"}\n\n'))
 
@@ -160,12 +167,91 @@ def test_running_voice_uses_no_wake_gate_and_revokes_when_ended(monkeypatch):
     voice = DesktopVoice('http://127.0.0.1:12345', 'fixture', platform='win32')
     voice._speak = lambda text, **_: calls.append(('speak', text))
     voice._run()
-    assert replies == ['今天星期几']  # The actual service path, not only the gate, needs no name.
-    assert ('speak', '星期五') in calls
+    assert replies == phrases[:-1]
+    assert calls.count(('speak', '星期五')) == 1
+    if timeout_first:
+        assert ('resumed', '等待 Codex 首段正文超时，本轮已停止。') in calls
+    assert 0 <= voice.startup_timing['device_open_ms'] <= voice.startup_timing['first_audio_ms']
     assert 0 <= voice.reply_timing['first_text_ms'] <= voice.reply_timing['complete_ms']
     assert voice.stop_event.is_set() and voice.voice_token is None
     assert any(isinstance(call, tuple) and '/voice/revoke' in call[1] for call in calls)
     assert voice.status()['mode'] == 'conversation' and voice.status()['wake_word'] is None
+
+
+def test_mic_uses_vosk_while_sensevoice_loads_then_reuses_both_models(tmp_path, monkeypatch):
+    inputs, models, decoder_loads, decoded = Queue(), [], [], []
+    loading, release = Event(), Event()
+    sensevoice = tmp_path / 'sensevoice-model'
+    sensevoice.mkdir()
+    (sensevoice / 'model.int8.onnx').touch()
+
+    class Recognizer:
+        def __init__(self, *args): pass
+        def Reset(self): pass
+        def AcceptWaveform(self, frame): return False
+        def PartialResult(self): return '{}'
+        def FinalResult(self): return '{"text":"先用本机转写"}'
+
+    def decoder(path):
+        decoder_loads.append(path)
+        loading.set()
+        assert release.wait(4)
+        def decode(pcm):
+            decoded.append(len(pcm))
+            return '精确转写'
+        return decode
+
+    def open_input(sd, selected, callback):
+        inputs.put(callback)
+        return SimpleNamespace(abort=lambda: None, close=lambda: None), {
+            'name': 'Fixture', 'sample_rate': 16000, 'channels': 1, 'dtype': 'int16'}
+
+    def wait_until(predicate):
+        end = time.monotonic() + 3
+        while not predicate() and time.monotonic() < end:
+            time.sleep(.01)
+        assert predicate(), voice.status()
+
+    monkeypatch.setitem(sys.modules, 'sounddevice', SimpleNamespace())
+    monkeypatch.setitem(sys.modules, 'vosk', SimpleNamespace(SetLogLevel=lambda _: None,
+        Model=lambda path: models.append(path) or object(), KaldiRecognizer=Recognizer))
+    monkeypatch.setattr('assistant.voice_audio.open_input', open_input)
+    monkeypatch.setattr('assistant.voice_audio.sensevoice_decoder', decoder)
+    monkeypatch.setattr('assistant.voice_audio.webrtcvad.Vad',
+                        lambda _: SimpleNamespace(is_speech=lambda frame, rate: bool(frame[0])))
+    voice = DesktopVoice('http://localhost', 'fixture', platform='win32', model=tmp_path / 'voice-model')
+    voice.available = lambda: (True, '')
+    voiced, silence = b'\x22' * (FRAME_BYTES * 6), bytes(FRAME_BYTES * 40)
+    try:
+        voice.start(diagnostic=True)
+        receive = inputs.get(timeout=3)
+        assert loading.wait(3)
+        receive(voiced, 6 * 320, None, None)
+        wait_until(lambda: voice.capture.get('utterance_active'))
+        assert voice.engine == 'vosk' and voice.phase == 'listening' and not release.is_set()
+        release.set()
+        voice._sensevoice_thread.join(3)
+        receive(silence, 40 * 320, None, None)
+        wait_until(lambda: voice.capture.get('last_text') == '先用本机转写')
+        assert not decoded
+        wait_until(lambda: voice.engine == 'sensevoice')
+        receive(voiced + silence, 46 * 320, None, None)
+        wait_until(lambda: voice.capture.get('last_text') == '精确转写')
+        assert decoded[0] > len(voiced)
+        voice.stop()
+        voice.thread.join(3)
+        assert not voice.thread.is_alive()
+        voice.start(diagnostic=True)
+        again = inputs.get(timeout=3)
+        again(voiced + silence, 46 * 320, None, None)
+        wait_until(lambda: voice.capture.get('last_text') == '精确转写')
+        assert voice.startup_timing['vosk_cached'] is True
+        assert len(models) == len(decoder_loads) == 1
+    finally:
+        release.set()
+        voice.stop()
+        if voice.thread:
+            voice.thread.join(3)
 
 
 def test_voice_is_opt_in_and_unavailable_on_cloud():

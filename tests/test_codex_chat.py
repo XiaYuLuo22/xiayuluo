@@ -8,7 +8,7 @@ import pytest
 
 from assistant.config import Settings
 from assistant.memory import MemoryStore
-from assistant.tools import CodexChat
+from assistant.tools import CodexChat, CodexFailure
 from conftest import events
 
 
@@ -167,6 +167,35 @@ async def test_dialogue_process_cancel_removes_temporary_workspace(tmp_path):
         assert directories[0].is_dir()
         assert list(directories[0].iterdir()) == []
     assert not directories[0].exists()
+    assert not engine.lock.locked()
+
+
+async def test_interactive_first_text_limit_applies_across_voice_reader_tasks(monkeypatch):
+    engine = CodexChat(Settings(), interactive=True)
+    engine.command_prefix = lambda: [sys.executable, str(Path(__file__).parent / 'fake_codex.py')]
+    monkeypatch.setattr('assistant.tools.CODEX_FIRST_TEXT_SECONDS', .8)
+    prompt = 'conversation\n' + json.dumps([{'role': 'user', 'content': 'slow'}])
+    async with asyncio.timeout(6), aclosing(engine.events(prompt)) as stream:
+        for stage in ('codex_login', 'codex_turn_started'):
+            packet = await asyncio.create_task(anext(stream))
+            assert packet['timing']['stage'] == stage
+        with pytest.raises(CodexFailure, match='首段正文超时') as error:
+            await asyncio.create_task(anext(stream))
+    assert error.value.code == 'first_text_timeout' and not engine.lock.locked()
+
+
+async def test_foreground_chat_returns_on_completed_turn_even_if_cli_exit_stalls(tmp_path):
+    engine = CodexChat(Settings(), interactive=True)
+    engine.command_prefix = lambda: [sys.executable, str(Path(__file__).parent / 'fake_codex.py')]
+    assert 'model_reasoning_effort="low"' in engine.execution_command(tmp_path)
+    background = CodexChat(Settings())
+    background.command_prefix = engine.command_prefix
+    assert 'model_reasoning_effort="low"' not in background.execution_command(tmp_path)
+    prompt = 'conversation\n' + json.dumps([{'role': 'user', 'content': 'fixture-turn-completed-before-exit'}])
+    async with asyncio.timeout(6), aclosing(engine.events(prompt)) as stream:
+        packets = [packet async for packet in stream]
+    assert [packet['text'] for packet in packets if packet['type'] == 'text'] == [
+        'chat fixture: fixture-turn-completed-before-exit\n']
     assert not engine.lock.locked()
 
 

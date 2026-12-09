@@ -30,3 +30,6 @@ if prompt == "fixture-write-workspace":
     workspace = Path(sys.argv[sys.argv.index('--cd') + 1])
     (workspace / 'phone-result.txt').write_text('approved phone instruction', encoding='utf-8')
 print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": ("chat fixture: " if dialogue else "fixture: ") + prompt}}), flush=True)
+if prompt == 'fixture-turn-completed-before-exit':
+    print(json.dumps({'type': 'turn.completed', 'usage': {}}), flush=True)
+    time.sleep(30)

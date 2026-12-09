@@ -158,7 +158,7 @@ def create_app(settings=None, *, memory=None, transport=None):
     planner = MousePlanner(settings)
     planner.lock = codex.lock
     registry.register(MouseTool(mouse))
-    dialogue = CodexChat(settings)
+    dialogue = CodexChat(settings, interactive=True)
     dialogue.lock = codex.lock
     registry.register(dialogue)
     actions = PendingActions(registry)

@@ -26,7 +26,9 @@ MIC_LEVELS = {'sensitive': -52, 'headset': -42, 'strict': -34}
 
 
 class VoiceReplyError(ValueError):
-    pass
+    def __init__(self, message, *, recoverable=False):
+        super().__init__(message)
+        self.recoverable = recoverable
 
 
 class WakeGate:
@@ -106,8 +108,14 @@ class DesktopVoice:
         self.input_error = ''
         self.diagnostic = False
         self.capture = {}
+        self.startup_timing = {}
+        self._start_requested = None
+        self._vosk_model = None
+        self._sensevoice_thread = None
+        self._sensevoice_result = None
         self.reply_timing = {}
         self.reply_audio = ''
+        self.reply_error = ''
         self._load_input()
         self.autostart = autostart
         self.autostart_attempted = False
@@ -251,7 +259,8 @@ class DesktopVoice:
                 "autostart": self.autostart, "autostart_attempted": self.autostart_attempted,
                 "diagnostic": self.diagnostic, "engine": self.engine, "engine_note": self.engine_note,
                 "capture": dict(self.capture), "min_level_dbfs": MIC_LEVELS[self.sensitivity],
-                "endpoint_ms": VOICE_ENDPOINT_MS, "reply_timing": dict(self.reply_timing), "reply_audio": self.reply_audio}
+                "endpoint_ms": VOICE_ENDPOINT_MS, "startup_timing": dict(self.startup_timing),
+                "reply_timing": dict(self.reply_timing), "reply_audio": self.reply_audio, "reply_error": self.reply_error}
 
     def app_opened(self):
         """Called by the native window, never by headless service/UI polling."""
@@ -280,11 +289,14 @@ class DesktopVoice:
             self.stop_event = Event()
             self.diagnostic = diagnostic
             self.capture = {}
+            self.startup_timing = {}
+            self._start_requested = time.monotonic()
             self.reply_timing = {}
             self.reply_audio = ''
+            self.reply_error = ''
             if self.speech is not None:
                 self.speech.block_background(True)
-            self.phase, self.message = "starting", "正在加载离线模型和麦克风…"
+            self.phase, self.message = "starting", "正在准备本机识别模型…"
             self.thread = Thread(target=self._run, name="xiayuluo-offline-voice", daemon=True)
             self.thread.start()
         return self.status()
@@ -326,6 +338,7 @@ class DesktopVoice:
         started, length = time.monotonic(), 0
         try:
             with client.stream("POST", self.url + "/api/chat",
+                               timeout=httpx.Timeout(100, connect=5),
                                json={"session_id": self.session, "message": prompt, "mode": "chat",
                                      **({"voice_token": self.voice_token} if self.voice_token else {})}) as response:
                 if response.status_code != 200:
@@ -344,8 +357,15 @@ class DesktopVoice:
                     kind = event.get("type")
                     if kind == "error":
                         from .tools import CodexFailure
-                        message = CodexFailure.MESSAGES.get(event.get('code'), '本轮回复失败，请在语音对话里查看。')
-                        raise VoiceReplyError(message)
+                        code = event.get('code')
+                        message = CodexFailure.MESSAGES.get(code, '本轮回复失败，请在语音对话里查看。')
+                        raise VoiceReplyError(message, recoverable=code in {'timeout', 'first_text_timeout', 'login_timeout'})
+                    if kind == 'status':
+                        stage = (event.get('timing') or {}).get('stage')
+                        if stage in {'codex_login', 'codex_turn_started'}:
+                            self.reply_timing[stage + '_ms'] = round((time.monotonic() - started) * 1000)
+                            self.message = ('已核实 ChatGPT 登录，正在启动 Codex。' if stage == 'codex_login'
+                                            else 'Codex 已开始处理，正在等待首段正文。')
                     if kind == "text":
                         part = event.get("text", "")
                         if part.strip() and 'first_text_ms' not in self.reply_timing:
@@ -361,8 +381,12 @@ class DesktopVoice:
                         done = True
                         self.reply_timing['complete_ms'] = round((time.monotonic() - started) * 1000)
                         break
+        except httpx.TimeoutException as error:
+            raise VoiceReplyError('等待 Codex 返回语音回复超时，本句已结束。', recoverable=True) from error
         finally:
             self.connection = None
+            if not done:
+                self.reply_timing['stopped_ms'] = round((time.monotonic() - started) * 1000)
         if not done:
             raise VoiceReplyError('语音对话连接中断，请重试。')
         if pending:
@@ -385,9 +409,30 @@ class DesktopVoice:
                         self.phase, self.message = 'error', '语音授权连接已中断，监听已停止，请重新开启。'
                     return
 
+    def _start_sensevoice(self, loader):
+        if not (self.sensevoice / 'model.int8.onnx').is_file():
+            return
+        self.engine_note = 'SenseVoice 正在加载，当前使用 Vosk 收音转写。'
+        if self._sensevoice_result and self._sensevoice_result[0] is not None:
+            return
+        if self._sensevoice_thread is not None and self._sensevoice_thread.is_alive():
+            return
+        self._sensevoice_result = None
+
+        def load():
+            try:
+                decoder = loader(self.sensevoice)
+                self._sensevoice_result = (decoder, time.monotonic())
+            except Exception:
+                self._sensevoice_result = (None, time.monotonic())
+
+        self._sensevoice_thread = Thread(target=load, name='xiayuluo-sensevoice-loader', daemon=True)
+        self._sensevoice_thread.start()
+
     def _listen(self, samples, overflow, stream, device, phrase, client):
         from .voice_audio import MicrophoneError, PcmFrames, SILENCE_DBFS, level_dbfs
 
+        started = self._start_requested or time.monotonic()
         pcm = PcmFrames(device['sample_rate'], device['channels'], device['dtype'])
         self.capture = {'device': device, 'frames': 0, 'level_dbfs': None, 'peak_dbfs': None,
                         'partial': '', 'last_text': '', 'utterance_active': False, 'discontinuities': 0}
@@ -396,6 +441,8 @@ class DesktopVoice:
         last_input = time.monotonic()
         listening = ('正在检测本机麦克风；转写仅在此处显示。' if client is None else
                      '可以直接说话，无需唤醒词；说“停止监听”可关闭麦克风。')
+        waiting_input = '麦克风已打开，正在等待首帧音频…'
+        final_applied = False
 
         def reset_audio():
             self._clear_audio(samples)
@@ -403,13 +450,25 @@ class DesktopVoice:
             phrase.reset()
             self.capture.update(level_dbfs=None, partial='', utterance_active=False)
 
-        self.phase, self.message = 'listening', listening
+        self.phase, self.message = 'starting', waiting_input
         while not self.stop_event.is_set():
             if self._pause_for_playback(stream, samples, reset_audio):
                 generation = self.speech_generation
                 last_input = time.monotonic()
-                self.message = listening
+                if not self.stop_event.is_set():
+                    self.phase, self.message = (('listening', listening) if 'first_audio_ms' in self.startup_timing
+                                                else ('starting', waiting_input))
                 continue
+            result = self._sensevoice_result
+            if result is not None and not final_applied and not phrase.duration:
+                decoder, loaded_at = result
+                final_applied = True
+                if decoder is None:
+                    self.engine_note = 'SenseVoice 加载失败，当前使用 Vosk。'
+                else:
+                    phrase.final_decoder = decoder
+                    self.engine, self.engine_note = 'sensevoice', ''
+                    self.startup_timing['sensevoice_ready_ms'] = max(0, round((loaded_at - started) * 1000))
             if generation != self.speech_generation or overflow.is_set():
                 if overflow.is_set():
                     overflow.clear()
@@ -427,6 +486,9 @@ class DesktopVoice:
             for frame in pcm.feed(audio):
                 if self.stop_event.is_set() or generation != self.speech_generation or overflow.is_set():
                     break
+                if 'first_audio_ms' not in self.startup_timing:
+                    self.startup_timing['first_audio_ms'] = round((time.monotonic() - started) * 1000)
+                    self.phase, self.message = 'listening', listening
                 dbfs = level_dbfs(frame)
                 old_level = self.capture['level_dbfs']
                 peak = self.capture['peak_dbfs']
@@ -453,21 +515,33 @@ class DesktopVoice:
                 self.capture['level_dbfs'] = None
                 self.reply_timing = {}
                 self.reply_audio = ''
+                self.reply_error = ''
                 generation_at_question = self.speech.status()['generation'] if self.speech is not None else None
                 self.phase, self.message = 'thinking', '已完成转写，正在发送这句话。'
-                reply = self._chat(client, prompt)
+                try:
+                    reply = self._chat(client, prompt)
+                except VoiceReplyError as error:
+                    if not error.recoverable:
+                        raise
+                    self.reply_error = str(error)
+                    reply = ''
                 if self.stop_event.is_set():
                     break
-                self._speak(reply, generation=generation_at_question)
+                if reply:
+                    self._speak(reply, generation=generation_at_question)
                 reset_audio()
                 generation = self.speech_generation
-                self._resume_input(stream)
+                if not self._resume_input(stream):
+                    break
                 last_input = time.monotonic()
-                self.phase, self.message = 'listening', listening
+                self.phase = 'listening'
+                self.message = (self.reply_error + ' 当前仍在收音，可以说下一句话。') if self.reply_error else listening
                 break  # Remaining frames predate the answer and can't begin another turn.
 
     def _run(self):
         stream = None
+        started = self._start_requested or time.monotonic()
+        self._start_requested = started
         failure = '无法加载离线中文识别器，请检查安装包或本地模型。'
         reported_errors = (VoiceReplyError,)
         try:
@@ -476,19 +550,14 @@ class DesktopVoice:
             from .voice_audio import ASR_RATE, MicrophoneError, VoskPhrase, open_input, sensevoice_decoder
 
             reported_errors = (VoiceReplyError, MicrophoneError)
-            vosk.SetLogLevel(-1)
-            model = vosk.Model(str(self.model))
-            final_decoder = None
+            cached = self._vosk_model is not None
+            if not cached:
+                vosk.SetLogLevel(-1)
+                self._vosk_model = vosk.Model(str(self.model))
             self.engine, self.engine_note = 'vosk', ''
-            if (self.sensevoice / 'model.int8.onnx').is_file():
-                try:
-                    final_decoder = sensevoice_decoder(self.sensevoice)
-                except (ImportError, OSError, RuntimeError, ValueError):
-                    self.engine_note = 'SenseVoice 加载失败，当前使用 Vosk。'
-                else:
-                    self.engine = 'sensevoice'
-            phrase = VoskPhrase(vosk.KaldiRecognizer(model, ASR_RATE), final_decoder=final_decoder,
+            phrase = VoskPhrase(vosk.KaldiRecognizer(self._vosk_model, ASR_RATE),
                                 min_level=MIC_LEVELS[self.sensitivity], endpoint_ms=VOICE_ENDPOINT_MS)
+            self.startup_timing.update(vosk_ready_ms=round((time.monotonic() - started) * 1000), vosk_cached=cached)
             if self.stop_event.is_set():
                 return
             samples = Queue(maxsize=64)
@@ -505,18 +574,23 @@ class DesktopVoice:
                     overflow.set()
 
             failure = '无法启动麦克风，请检查权限、占用或连接。'
+            self.message = '正在打开所选麦克风…'
             stream, device = open_input(sd, self.input_id, receive)
+            self.startup_timing['device_open_ms'] = round((time.monotonic() - started) * 1000)
             with self.lock:
                 if self.stop_event.is_set():
                     return
                 self.microphone = stream
+            self._start_sensevoice(sensevoice_decoder)
             context = (nullcontext() if self.diagnostic else httpx.Client(headers={'X-Assistant-Token': self.token},
-                       trust_env=False, timeout=httpx.Timeout(100, connect=5)))
+                       trust_env=False, timeout=5))
             with context as client:
                 if client is not None and not self.stop_event.is_set():
                     failure = '语音问答授权失败，请重新打开 App 后重试。'
+                    self.message = '麦克风已打开，正在核实本机语音授权…'
                     lease = self._request(client, 'voice/sessions', {'confirm': True})
                     self.session, self.voice_token = lease['session_id'], lease['voice_token']
+                    self.startup_timing['lease_ready_ms'] = round((time.monotonic() - started) * 1000)
                     Thread(target=self._heartbeat, args=(self.stop_event, self.voice_token),
                            name='xiayuluo-voice-lease', daemon=True).start()
                 failure = '语音已停止，请检查麦克风和聊天配置。可先单独检测麦克风。'

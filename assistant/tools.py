@@ -22,6 +22,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from .plugins import Registry
 
 
+CODEX_FIRST_TEXT_SECONDS = 75
+
+
 class Arguments(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -242,6 +245,7 @@ class CodexFailure(ValueError):
         'not_logged_in': 'Codex 需要 ChatGPT 登录。请在电脑运行 codex login 并选择 ChatGPT。',
         'quota': 'Codex 的 ChatGPT 额度不足或已达到速率限制，请查看账号额度后重试。',
         'timeout': 'Codex 调用超时，已停止当前请求。',
+        'first_text_timeout': '等待 Codex 首段正文超时，本轮已停止。',
         'login_timeout': 'Codex 登录状态检查超时，请在电脑终端检查官方 CLI。',
         'local_runtime': 'Codex 无法打开或写入本机运行目录，请检查当前用户权限后重试。',
         'failed': 'Codex 调用失败，请检查官方 CLI 版本、网络和配置后重试。',
@@ -347,8 +351,12 @@ class Codex:
                     async for event in stream:
                         yield event
 
-    async def _events(self, prompt, workspace):
+    async def _events(self, prompt, workspace, *, interactive=False):
         started = time.monotonic()
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 600
+        first_deadline = loop.time() + CODEX_FIRST_TEXT_SECONDS if interactive else deadline
+        has_text = False
         command = self.execution_command(workspace)
         process = await asyncio.create_subprocess_exec(
             *command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
@@ -368,41 +376,68 @@ class Codex:
         stderr_task = asyncio.create_task(drain_errors())
         try:
             process.stdin.write(prompt.encode("utf-8"))
-            await process.stdin.drain()
+            async with asyncio.timeout_at(first_deadline):
+                await process.stdin.drain()
             process.stdin.close()
-            async with asyncio.timeout(600):
-                while line := await process.stdout.readline():
+            while True:
+                # Voice authorization reads each event in a separate task. A
+                # deadline must wrap the I/O, not straddle an async generator yield.
+                read_deadline = deadline if has_text else first_deadline
+                if loop.time() >= read_deadline:
+                    raise TimeoutError
+                async with asyncio.timeout_at(read_deadline):
+                    line = await process.stdout.readline()
+                if not line:
+                    break
+                try:
+                    item = json.loads(line)
+                except (json.JSONDecodeError, UnicodeDecodeError):
+                    continue
+                if not isinstance(item, dict):
+                    continue
+                event_type = item.get("type", "")
+                if event_type == "item.completed":
+                    detail = item.get("item", {})
+                    if isinstance(detail, dict) and detail.get("type") == "agent_message":
+                        body = detail.get('text', '')
+                        if isinstance(body, str) and body.strip():
+                            has_text = True
+                            yield {"type": "text", "text": body + "\n"}
+                    elif isinstance(detail, dict) and detail.get("type") in {"command_execution", "file_change"}:
+                        yield {"type": "status", "message": f"Codex 已完成：{detail['type']}"}
+                elif event_type == "turn.completed" and interactive:
+                    # The last message is already available. Give CLI cleanup a
+                    # brief chance to exit; the owned-process finally handles a stall.
                     try:
-                        item = json.loads(line)
-                    except (json.JSONDecodeError, UnicodeDecodeError):
-                        continue
-                    if not isinstance(item, dict):
-                        continue
-                    event_type = item.get("type", "")
-                    if event_type == "item.completed":
-                        detail = item.get("item", {})
-                        if detail.get("type") == "agent_message":
-                            yield {"type": "text", "text": detail.get("text", "") + "\n"}
-                        elif detail.get("type") in {"command_execution", "file_change"}:
-                            yield {"type": "status", "message": f"Codex 已完成：{detail['type']}"}
-                    elif event_type == "turn.failed":
-                        raise codex_failure([item.get('error'), last_error], stderr_tail)
-                    elif event_type == "error":
-                        last_error = item.get('message') or item.get('error')
-                        yield {"type": "status", "message": "Codex 报告连接或执行问题，正在等待最终结果…"}
-                    elif event_type in {"thread.started", "turn.started"}:
-                        timing = {'stage': 'codex_thread_started' if event_type == 'thread.started' else 'codex_turn_started',
-                                  'elapsed_ms': round((time.monotonic() - started) * 1000)}
-                        yield {"type": "status", "message": "Codex 正在处理任务…", 'timing': timing}
+                        code = await asyncio.wait_for(process.wait(), timeout=.3)
+                    except TimeoutError:
+                        return
+                    if code:
+                        raise codex_failure(last_error, stderr_tail)
+                    return
+                elif event_type == "turn.failed":
+                    raise codex_failure([item.get('error'), last_error], stderr_tail)
+                elif event_type == "error":
+                    last_error = item.get('message') or item.get('error')
+                    yield {"type": "status", "message": "Codex 报告连接或执行问题，正在等待最终结果…"}
+                elif event_type in {"thread.started", "turn.started"}:
+                    timing = {'stage': 'codex_thread_started' if event_type == 'thread.started' else 'codex_turn_started',
+                              'elapsed_ms': round((time.monotonic() - started) * 1000)}
+                    yield {"type": "status", "message": "Codex 正在处理任务…", 'timing': timing}
+            async with asyncio.timeout_at(read_deadline):
                 code = await process.wait()
                 if code:
                     await stderr_task
                     raise codex_failure(last_error, stderr_tail)
         except TimeoutError as error:
-            raise CodexFailure('timeout') from error
+            raise CodexFailure('first_text_timeout' if interactive and not has_text else 'timeout') from error
         finally:
-            await stop_owned_process(process)
-            await stderr_task
+            try:
+                await stop_owned_process(process)
+            finally:
+                if not stderr_task.done():
+                    stderr_task.cancel()
+                await asyncio.gather(stderr_task, return_exceptions=True)
 
     async def execute(self, arguments):
         parts = []
@@ -418,8 +453,9 @@ class CodexChat(Codex):
     description = "按本机执行策略，将近期会话和相关记忆发送给官方 Codex CLI；只读问答，不使用模型 API 密钥。"
     arguments = CodexChatArguments
 
-    def __init__(self, settings):
+    def __init__(self, settings, *, interactive=False):
         super().__init__(settings)
+        self.interactive = interactive
         self.login_lock = asyncio.Lock()
         self.login_checked = None
         self.login_state = {"phase": "unchecked", "logged_in": False, "checked_at": None, "error_code": None,
@@ -479,6 +515,8 @@ class CodexChat(Codex):
         for flag in ("shell_tool", "apps", "plugins", "browser_use", "computer_use", "view_image",
                      "multi_agent", "code_mode", "hooks", "js_repl"):
             command += ["--disable", flag]
+        if self.interactive:
+            command += ['-c', 'model_reasoning_effort="low"']
         return command + ["-"]
 
     def execution_environment(self):
@@ -513,7 +551,7 @@ class CodexChat(Codex):
         await self.check_login()
         yield {'type': 'status', 'message': '已核实 ChatGPT 登录，正在启动 Codex 问答…',
                'timing': {'stage': 'codex_login', 'elapsed_ms': round((time.monotonic() - started) * 1000)}}
-        async with aclosing(super()._events(prompt, workspace)) as stream:
+        async with aclosing(super()._events(prompt, workspace, interactive=self.interactive)) as stream:
             async for event in stream:
                 yield event
 
