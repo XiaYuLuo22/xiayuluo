@@ -284,7 +284,7 @@ OPENAI_MODEL=gpt-4.1-mini
 CODEX_WORKSPACE=C:/Users/you/projects/my-project
 CODEX_SANDBOX=read-only
 DESKTOP_ENABLED=true</pre><p>Codex 使用本机安装的 CLI：先运行 <code>npm install -g @openai/codex</code>，再运行 <code>codex login</code>。需要它修改项目时，将沙箱改为 <code>workspace-write</code>。</p></details>
-        <details class="settings-card"><summary>记忆与隐私</summary><p>记忆和对话保存在独立的本机数据目录；临时记忆只在运行中的服务内保留，重启后清空。历史对话不等于永久记忆。</p><p>发送对话时，近期上下文及最多 6 条相关记忆会发送给所选模型。主动活动分析仅在你开启后发送当前窗口缩图；活动摘要不自动进入四级记忆或云同步。可随时关闭相应开关。</p></details>
+        <details class="settings-card"><summary>记忆与隐私</summary><p>记忆和历史对话保存在本机数据目录。临时性记忆覆盖本次启动以来各会话的消息，重启后重新计数。</p><p>发送对话时，近期上下文及最多 6 条相关记忆会发送给所选模型，其中可能包括本次启动后其他会话的片段。主动活动分析仅在你开启后发送当前窗口缩图；活动摘要不自动进入四级记忆或云同步。可随时关闭相应开关。</p></details>
       </section>
     </main>
 

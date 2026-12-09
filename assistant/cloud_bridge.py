@@ -82,8 +82,6 @@ class MemoryCloudBridge:
                                        (row['entity'], row['entity_id'], row['revision']))
                 self.replica.db.execute('DELETE FROM bridge_conflicts WHERE entity=? AND entity_id=?',
                                        (row['entity'], row['entity_id']))
-                if row['entity'] == 'session' and row['operation'] == 'delete' and not self.memory.has_session(row['local_id']):
-                    self.memory.buffers.pop(row['local_id'], None)
 
     def _journal_import(self, item, local_id):
         self.memory.db.execute('INSERT OR REPLACE INTO cloud_bridge_import_journal VALUES(?,?,?,?,?,?,?)',
@@ -193,7 +191,7 @@ class MemoryCloudBridge:
         Replaying only replica bookkeeping is then safe after either commit.
         """
         imported = 0
-        conflicts, ignored_deletes, cleared_sessions = [], [], set()
+        conflicts, ignored_deletes = [], []
         def conflict(entity, entity_id, local, remote):
             conflicts.append((entity, entity_id, local, remote))
         with self.memory.lock, self.replica.lock:
@@ -242,8 +240,6 @@ class MemoryCloudBridge:
                         if local_id is not None:
                             table = {'session': 'sessions', 'message': 'messages', 'memory': 'memories'}[entity]
                             self.memory.db.execute(f'DELETE FROM {table} WHERE id=?', (local_id,))
-                            if entity == 'session':
-                                cleared_sessions.add(local_id)
                             self._journal_import(item, local_id)
                         else:
                             ignored_deletes.append((entity, cloud_id, item['revision']))
@@ -274,8 +270,6 @@ class MemoryCloudBridge:
                     imported += 1
             # At this point content and its exact ID journal are durable. A crash
             # below leaves a recoverable journal, never a speculative mapping.
-            for session_id in cleared_sessions:
-                self.memory.buffers.pop(session_id, None)
             with self.replica.transaction():
                 self._recover_imports_locked()
                 for values in conflicts:

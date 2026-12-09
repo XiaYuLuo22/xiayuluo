@@ -56,6 +56,25 @@ def test_context_and_memory_are_reviewable_and_preserved(client_factory, tmp_pat
                for item in client.get('/api/memories').json()['items'])
 
 
+def test_codex_chat_receives_older_cross_session_replies_as_reference(client_factory, tmp_path):
+    client, _, source, records = setup_chat(client_factory, tmp_path)
+    past_turn = '纸船的蓝图编号是 XF-738。'
+    reply = proposal(client, source, past_turn)
+    assert events(client.post(f"/api/actions/{reply['id']}/approve"))[-1]['type'] == 'done'
+    other = client.post('/api/sessions').json()['id']
+    question = '纸船的蓝图编号是什么？'
+    response = client.post('/api/chat', json={'session_id': other, 'message': question})
+    packets = events(response)
+    action = next(packet['action'] for packet in packets if packet['type'] == 'action')
+    messages = json.loads(action['arguments']['prompt'].rsplit('\n', 1)[-1])
+    assert messages[1:] == [{'role': 'user', 'content': question}]
+    assert '"tier": "temporary", "kind": "episode"' in messages[0]['content']
+    assert 'chat fixture: ' + past_turn in messages[0]['content']
+    assert any(item['tier'] == 'temporary' and past_turn in item['content'] for item in packets[0]['items'])
+    assert client.get('/api/memories').json()['stats']['temporary'] == 5
+    assert not records
+
+
 def test_desktop_codex_can_recall_older_companion_lines(client_factory, tmp_path):
     old_line = '我想折一条蓝色纸船。'
     unrelated = '远处有一座石桥。'

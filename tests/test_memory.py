@@ -1,18 +1,38 @@
 from datetime import datetime, timedelta, timezone
+import time
 
 from assistant.memory import MemoryStore
 
 
-def test_temporary_is_bounded_and_expires(store):
+def test_temporary_covers_all_sessions_past_recent_context_limits(store, monkeypatch):
     session = store.create_session()["id"]
-    for index in range(16):
-        store.append(session, "assistant", f"消息 {index}")
-    assert len(store.working(session)) == 12
-    assert store.working(session)[0]["content"] == "消息 4"
-    assert len("".join(item["content"] for item in store.working(session, budget=7))) <= 7
-    store.buffers[session]["touched"] -= 7201
-    assert store.working(session) == []
-    assert len(store.messages(session)) == 16
+    old_user = "纸船项目放在 E 盘。"
+    old_reply = "甲" * 19000 + "纸船项目的识别码是 XF-738。"
+    start = time.monotonic()
+    with monkeypatch.context() as clock:
+        clock.setattr(time, "monotonic", lambda: start)
+        store.append(session, "user", old_user)
+        store.append(session, "assistant", old_reply)
+        for index in range(16):
+            store.append(session, "assistant", f"无关消息 {index} " + "乙" * 2000)
+
+        clock.setattr(time, "monotonic", lambda: start + 3 * 3600)
+        other = store.create_session()["id"]
+        question = "纸船项目的识别码是哪个？"
+        store.append(other, "user", question)
+        recent, matched = store.chat_context(question, other)
+
+    assert store.stats()["temporary"] == 19
+    assert recent == [{"role": "user", "content": question}]
+    assert any(item["tier"] == "temporary" and item["role"] == "assistant" and "XF-738" in item["content"]
+               for item in matched)
+    assert not any(item["content"] == question for item in matched)
+    recent, matched = store.chat_context("纸船项目", session)
+    assert len(recent) <= 12
+    assert sum(len(item["content"]) for item in recent) <= 18000
+    assert any(item["tier"] == "temporary" and item["role"] == "user" and item["content"] == old_user
+               for item in matched)
+    assert store.messages(session)[1]["content"] == old_reply
 
 
 def test_restart_clears_only_temporary_memory(tmp_path):
@@ -20,12 +40,17 @@ def test_restart_clears_only_temporary_memory(tmp_path):
     first = MemoryStore(path)
     session = first.create_session()["id"]
     first.append(session, "user", "喜欢简洁的回复")
+    first.append(session, "assistant", "旧纸船密码是 TL-301。")
     first.add("permanent", "喜欢中文", "fact")
     first.close()
     second = MemoryStore(path)
     try:
         assert second.working(session) == []
-        assert len(second.messages(session)) == 1
+        assert len(second.messages(session)) == 2
+        assert second.stats()["temporary"] == 0
+        recent, matched = second.chat_context("旧纸船密码", session)
+        assert not recent
+        assert [(item["tier"], item["content"]) for item in matched] == [("permanent", "喜欢中文")]
         assert second.stats()["first"] == 1
         assert second.stats()["permanent"] == 1
     finally:
@@ -72,11 +97,19 @@ def test_permanent_requires_explicit_save_or_move(store):
 def test_delete_session_removes_generated_not_manual_memories(store):
     source = store.create_session()["id"]
     store.append(source, "user", "编程项目")
+    other = store.create_session()["id"]
     store.add("permanent", "手动保存的偏好")
     assert store.delete_session(source)
     assert store.messages(source) == []
+    assert store.stats()["temporary"] == 0
     assert len(store.list()) == 1
     assert store.list()[0]["tier"] == "permanent"
+    # History import can reuse a deleted row ID. It does not create a conversational turn.
+    with store.db:
+        store.db.execute("INSERT INTO messages VALUES (1, ?, 'assistant', '导入旧项目', '2025-06-01')", (other,))
+    recent, matched = store.chat_context("导入旧项目", other)
+    assert not recent
+    assert [(item["tier"], item["content"]) for item in matched] == [("permanent", "手动保存的偏好")]
 
 
 def test_clear_deletes_all_tiers_and_conversations(store):
@@ -87,3 +120,4 @@ def test_clear_deletes_all_tiers_and_conversations(store):
     assert store.sessions() == []
     assert store.list() == []
     assert store.working(source) == []
+    assert store.stats()["temporary"] == 0

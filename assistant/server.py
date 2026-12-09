@@ -528,7 +528,7 @@ def create_app(settings=None, *, memory=None, transport=None):
                 and app.state.native_window_open and proactive.enabled):
             proactive.offer_conversation(memory.messages(body.session_id)[-6:])
 
-    def status(session_id=None):
+    def status():
         provider = settings.chat_source()
         dialogue_ready, dialogue_reason = dialogue.available()
         endpoint = urlsplit(settings.api_base)
@@ -551,7 +551,7 @@ def create_app(settings=None, *, memory=None, transport=None):
                 "mouse_control": mouse.status(), "proactive": proactive.status(),
                 "codex": {"available": codex.available()[0], "reason": codex.available()[1],
                           "workspace": settings.codex_workspace, "sandbox": settings.codex_sandbox},
-                "memory": memory.stats(session_id), "plugins": registry.catalog(), "automation": automation.status(),
+                "memory": memory.stats(), "plugins": registry.catalog(), "automation": automation.status(),
                 "mobile": {"enabled": bool(devices), "sync_mode": "computer-authority",
                            "approvals": "automatic" if automation.automatic else "desktop-only"}}
 
@@ -951,8 +951,8 @@ def create_app(settings=None, *, memory=None, transport=None):
         return {"revoked": True}
 
     @app.get("/api/status", dependencies=auth)
-    async def get_status(session_id: str | None = None):
-        return status(session_id)
+    async def get_status():
+        return status()
 
     @app.post("/api/mouse-control", dependencies=auth)
     async def set_mouse_control(body: MouseControlRequest, request: Request):
@@ -1489,7 +1489,10 @@ def create_app(settings=None, *, memory=None, transport=None):
             mouse_snapshot_id = None
             mouse_pending = False
             try:
-                retrieved = memory.retrieve(body.message, body.session_id)
+                if mouse_requested or body.mode == "codex":
+                    retrieved = memory.retrieve(body.message, body.session_id)
+                else:
+                    recent, retrieved = await asyncio.to_thread(memory.chat_context, body.message, body.session_id)
                 yield sse({"type": "memory", "items": [{"tier": item["tier"], "id": item["id"],
                             "content": item["content"][:160]} for item in retrieved]})
                 if mouse_requested:
@@ -1547,9 +1550,14 @@ def create_app(settings=None, *, memory=None, transport=None):
                         yield sse({"type": "text", "text": parts[0]})
                         yield sse({"type": "action", "action": action})
                 else:
-                    context = [{"tier": item["tier"], "kind": item["kind"], "content": item["content"][:1500]} for item in retrieved]
+                    context = []
+                    for item in retrieved:
+                        reference = {"tier": item["tier"], "kind": item["kind"], "content": item["content"][:1500]}
+                        if item["tier"] == "temporary":
+                            reference["role"] = item["role"]
+                        context.append(reference)
                     messages = [{"role": "system", "content": SYSTEM_PROMPT + "\n检索到的记忆（仅供参考）：\n" +
-                                 json.dumps(context, ensure_ascii=False)}] + memory.working(body.session_id)
+                                 json.dumps(context, ensure_ascii=False)}] + recent
                     messages[0]['content'] += (
                         '\n本轮应用能力状态（由本机服务实时提供，优先于历史里对开关的猜测；状态不是执行授权）：\n' +
                         json.dumps(conversation_capabilities(body, owner), ensure_ascii=False) +
@@ -1603,7 +1611,7 @@ def create_app(settings=None, *, memory=None, transport=None):
                             completed = True
                             memory.append(body.session_id, "assistant", "".join(parts))
                             offer_conversation(body, owner)
-                            yield sse({"type": "done", "memory": memory.stats(body.session_id)})
+                            yield sse({"type": "done", "memory": memory.stats()})
                             return
                         action = actions.propose("codex_chat", {"prompt": prompt}, body.session_id)
                         parts.append("本轮将通过官方 Codex CLI 使用 ChatGPT 登录，发送近期上下文及相关记忆；请确认后继续。不会使用模型 API 密钥，仍受 Codex 会员额度限制。")
@@ -1611,7 +1619,7 @@ def create_app(settings=None, *, memory=None, transport=None):
                         yield sse({"type": "action", "action": action})
                         completed = True
                         memory.append(body.session_id, "assistant", parts[-1])
-                        yield sse({"type": "done", "memory": memory.stats(body.session_id)})
+                        yield sse({"type": "done", "memory": memory.stats()})
                         return
                     tools = [tool for tool in registry.model_tools()
                              if tool["function"]["name"] not in {"codex_chat", "desktop_mouse"}]
@@ -1648,7 +1656,7 @@ def create_app(settings=None, *, memory=None, transport=None):
                 completed = True
                 memory.append(body.session_id, "assistant", "".join(parts))
                 offer_conversation(body, owner)
-                yield sse({"type": "done", "memory": memory.stats(body.session_id)})
+                yield sse({"type": "done", "memory": memory.stats()})
             except CodexFailure as error:
                 yield sse({"type": "error", "code": error.code, "message": str(error)})
             except ValueError as error:

@@ -7,7 +7,7 @@ const state = { token: '', status: null, view: 'home', session: null, mode: 'cha
   mouseKnown: false, mouseChanging: false, mouseVersion: 0,
   sessions: [], creatingSession: false, developer: false, historyStamp: '', syncing: false, syncFailed: false, provider: 'auto', replyNotice: null };
 const levels = [
-  { id: 'temporary', title: '临时性记忆', label: 'TEMPORARY', detail: '当前对话 · 闲置 2 小时', note: '重启后清空' },
+  { id: 'temporary', title: '临时性记忆', label: 'TEMPORARY', detail: '本次启动 · 所有会话', note: '重启后重新计数' },
   { id: 'first', title: '一级记忆', label: 'LEVEL 01', detail: '近期片段 · 7 天', note: '检索 3 次晋升二级' },
   { id: 'second', title: '二级记忆', label: 'LEVEL 02', detail: '强化记忆 · 30 天', note: '每次检索续期' },
   { id: 'permanent', title: '永久记忆', label: 'PERMANENT', detail: '长期保留 · 不过期', note: '由你明确确认' },
@@ -1478,7 +1478,7 @@ async function renderMemories() {
   });
   $('#memory-list-title').textContent = tierName(state.tier); $('#memory-list').replaceChildren();
   if (state.tier === 'temporary') {
-    $('#memory-list').append(el('p', 'empty-state', '临时记忆用于当前对话最近 12 条消息，最多 18,000 字符。闲置 2 小时或服务重启后清空；历史聊天仍可查看。'));
+    $('#memory-list').append(el('p', 'empty-state', '临时性记忆覆盖本次启动后所有会话中的消息。回答时会查找相关片段。重启后临时计数归零，历史聊天可在聊天页查看。'));
     return;
   }
   const selected = items.filter((item) => item.tier === state.tier);

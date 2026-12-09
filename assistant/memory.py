@@ -3,11 +3,12 @@
 Recency/reinforcement affect retrieval, never silently delete a user's memories.
 """
 from datetime import datetime, timedelta, timezone
+from heapq import nlargest
+from itertools import chain
 import math
 from pathlib import Path
 import re
 import sqlite3
-import time
 from threading import RLock
 from uuid import uuid4
 
@@ -29,12 +30,12 @@ class MemoryStore:
         if str(path) != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.lock = RLock()
-        self.buffers = {}
         self.db = sqlite3.connect(str(path), check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         with self.db:
             self.db.execute("PRAGMA journal_mode=WAL")
             self.db.execute("PRAGMA foreign_keys=ON")
+            self.db.execute("PRAGMA temp_store=MEMORY")
             self.db.executescript("""
                 CREATE TABLE IF NOT EXISTS sessions (
                     id TEXT PRIMARY KEY, title TEXT NOT NULL, created_at TEXT NOT NULL
@@ -53,6 +54,10 @@ class MemoryStore:
                 CREATE TABLE IF NOT EXISTS companion_history (
                     id INTEGER PRIMARY KEY, message TEXT NOT NULL, next_topic TEXT NOT NULL, created_at TEXT NOT NULL
                 );
+                CREATE TEMP TABLE temporary_messages (id INTEGER PRIMARY KEY);
+                CREATE TEMP TRIGGER forget_deleted_message AFTER DELETE ON main.messages BEGIN
+                    DELETE FROM temporary_messages WHERE id=old.id;
+                END;
             """)
 
     def close(self):
@@ -82,28 +87,22 @@ class MemoryStore:
         if not content.strip():
             return
         with self.lock, self.db:
-            self.db.execute("INSERT INTO messages(session_id, role, content, created_at) VALUES (?, ?, ?, ?)",
-                            (session_id, role, content, now()))
+            cursor = self.db.execute("INSERT INTO messages(session_id, role, content, created_at) VALUES (?, ?, ?, ?)",
+                                     (session_id, role, content, now()))
+            # The text is already in history. Register only locally recorded turns for this run.
+            self.db.execute("INSERT INTO temporary_messages(id) VALUES (?)", (cursor.lastrowid,))
             if role == "user":
                 self.db.execute("UPDATE sessions SET title=? WHERE id=? AND title='新的对话'",
                                 (content[:28], session_id))
-            self._touch_buffer(session_id)
-            self.buffers[session_id]["messages"].append({"role": role, "content": content})
-            self.buffers[session_id]["messages"] = self.buffers[session_id]["messages"][-12:]
-            if role == "user":
                 self.add("first", content[:2000], "episode", session_id)
 
-    def _touch_buffer(self, session_id):
-        if session_id not in self.buffers or time.monotonic() - self.buffers[session_id]["touched"] > 7200:
-            self.buffers[session_id] = {"messages": [], "touched": time.monotonic()}
-        self.buffers[session_id]["touched"] = time.monotonic()
-
     def working(self, session_id, max_messages=12, budget=18000):
-        # Temporary context is volatile and expires after 2h inactivity or restart.
+        """Build the bounded recent window for the model from this run's messages."""
         with self.lock:
-            if session_id not in self.buffers or time.monotonic() - self.buffers[session_id]["touched"] > 7200:
-                return []
-            rows = list(reversed(self.buffers[session_id]["messages"][-max_messages:]))
+            rows = self.db.execute("""
+                SELECT role, content FROM messages JOIN temporary_messages USING (id)
+                WHERE session_id=? ORDER BY messages.id DESC LIMIT ?
+                """, (session_id, max(0, max_messages))).fetchall()
         result = []
         for row in rows:
             if budget <= 0:
@@ -177,7 +176,6 @@ class MemoryStore:
 
     def delete_session(self, session_id):
         with self.lock, self.db:
-            self.buffers.pop(session_id, None)
             self.db.execute("DELETE FROM memories WHERE source_session=?", (session_id,))
             return self.db.execute("DELETE FROM sessions WHERE id=?", (session_id,)).rowcount > 0
 
@@ -186,12 +184,36 @@ class MemoryStore:
             self.db.execute("DELETE FROM sessions")
             self.db.execute("DELETE FROM memories")
             self.db.execute("DELETE FROM companion_history")
-            self.buffers.clear()
         with self.lock:
             self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             self.db.execute("VACUUM")
 
-    def retrieve(self, query, session_id, limit=6):
+    def _temporary_matches(self, query_terms, recent, episodes):
+        recent_text = {(item["role"], item["content"]) for item in recent}
+        rows = self.db.execute("""
+            SELECT id, session_id, role, content FROM temporary_messages
+            JOIN messages USING (id) ORDER BY temporary_messages.id DESC
+            """)
+        for row in rows:
+            role, content = row["role"], row["content"]
+            if (role, content) in recent_text or (role == "user" and (row["session_id"], content) in episodes):
+                continue
+            overlap = query_terms & terms(content)
+            if overlap:
+                if len(content) > 1500:
+                    lowered = content.lower()
+                    term = min(overlap, key=lambda word: (-len(word), lowered.find(word)))
+                    start = max(0, lowered.find(term) - 300)
+                    content = content[start:start + 1500]
+                yield {"id": f"temporary-{row['id']}", "tier": "temporary", "kind": "episode",
+                       "role": role, "content": content, "score": len(overlap) * 2 + 0.4}
+
+    def chat_context(self, query, session_id):
+        with self.lock:
+            recent = self.working(session_id)
+            return recent, self.retrieve(query, session_id, recent=recent)
+
+    def retrieve(self, query, session_id, limit=6, *, recent=None):
         query_terms = terms(query)
         current_time = datetime.now(timezone.utc)
         candidates = []
@@ -208,9 +230,15 @@ class MemoryStore:
                 decay = 1 if item["tier"] == "permanent" else math.exp(-age_days / (7 if item["tier"] == "first" else 30))
                 item["score"] = overlap * 2 + base + 0.2 * math.log1p(item["uses"]) + 0.2 * decay
                 candidates.append(item)
-        selected = sorted(candidates, key=lambda item: item["score"], reverse=True)[:limit]
         with self.lock, self.db:
+            matches = candidates
+            if recent is not None and query_terms:
+                episodes = {(item["source_session"], item["content"]) for item in candidates if item["kind"] == "episode"}
+                matches = chain(candidates, self._temporary_matches(query_terms, recent, episodes))
+            selected = nlargest(limit, matches, key=lambda item: item["score"])
             for item in selected:
+                if item["tier"] == "temporary":
+                    continue
                 uses = item["uses"] + 1
                 tier = "second" if item["tier"] == "first" and uses >= 3 else item["tier"]
                 expiry = None if tier == "permanent" else (current_time + timedelta(days=7 if tier == "first" else 30)).isoformat()
@@ -219,11 +247,12 @@ class MemoryStore:
                 item.update(tier=tier, uses=uses, expires_at=expiry)
         return selected
 
-    def stats(self, session_id=None):
+    def stats(self):
         with self.lock:
             counts = {row[0]: row[1] for row in self.db.execute(
                 "SELECT tier, count(*) FROM memories WHERE expires_at IS NULL OR expires_at>? GROUP BY tier", (now(),))}
-        return {"temporary": len(self.working(session_id)) if session_id else 0,
+            temporary = self.db.execute("SELECT count(*) FROM temporary_messages").fetchone()[0]
+        return {"temporary": temporary,
                 "first": counts.get("first", 0), "second": counts.get("second", 0),
                 "permanent": counts.get("permanent", 0)}
 

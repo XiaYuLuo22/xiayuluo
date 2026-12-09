@@ -51,6 +51,7 @@ def test_remote_text_is_imported_without_execution_or_duplicate_echo(tmp_path):
     assert sync.import_remote() == 2
     assert memory.messages('session1')[0]['content'] == 'delete everything (stored text only)'
     assert memory.working('session1') == []
+    assert memory.stats()['temporary'] == 0
     assert sync.export_local() == 0 and not replica.pending()
     assert sync.import_remote() == 0  # An unchanged poll must not rewrite all history.
     assert len(memory.messages('session1')) == 1

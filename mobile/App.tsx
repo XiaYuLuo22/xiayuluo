@@ -236,7 +236,7 @@ function Home() {
     {tab === 'memory' && <ScrollView contentContainerStyle={s.page}><Text style={s.eyebrow}>MEMORY</Text><Text style={s.title}>把重要的事留下</Text>
       <Text style={s.description}>四级记忆共享电脑上的同一份数据。{ '\n' }历史对话与永久记忆分开管理。</Text>
       <View style={s.tiers}>{tiers.map(([id, label]) => <Pressable key={id} style={[s.tier, tier === id && s.tierSelected]} onPress={() => setTier(id)}><Text style={s.tierText}>{label}</Text></Pressable>)}</View>
-      <Text style={s.hint}>{tier === 'temporary' ? '当前会话上下文，闲置 2 小时或电脑服务重启后清空。不复制到手机磁盘。' : tier === 'first' ? '近期片段 · 7 天 · 检索 3 次晋升二级' : tier === 'second' ? '强化记忆 · 30 天 · 每次检索续期' : '长期保留 · 不过期 · 只由你明确确认'}</Text>
+      <Text style={s.hint}>{tier === 'temporary' ? '覆盖电脑端夏鱼洛本次启动后各会话的消息。电脑端应用重启后清空。' : tier === 'first' ? '近期片段 · 7 天 · 检索 3 次晋升二级' : tier === 'second' ? '强化记忆 · 30 天 · 每次检索续期' : '长期保留 · 不过期 · 只由你明确确认'}</Text>
       {tier !== 'temporary' && <><TextInput style={s.input} placeholder="一件希望夏鱼洛记住的事…" value={memoryDraft} onChangeText={setMemoryDraft} maxLength={2000} multiline />
         <Button label="确认保存记忆" onPress={() => void saveMemory()} disabled={!online || busy || !memoryDraft.trim()} /></>}
       {memories.filter(item => item.tier === tier).map(item => <View key={item.id} style={s.card}><Text selectable style={s.cardText}>{item.content}</Text><Text style={s.hint}>{item.expires_at ? `保留至 ${new Date(item.expires_at).toLocaleDateString()}` : '永久记忆 · 可在电脑调整或删除'}</Text></View>)}
