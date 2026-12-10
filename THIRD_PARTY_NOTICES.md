@@ -66,6 +66,8 @@ Windows 最终转写采用 FunAudioLLM 的 [SenseVoiceSmall](https://github.com/
 
 Windows 可选 [python-sounddevice](https://github.com/spatialaudio/python-sounddevice) 0.5.6（MIT，调用 PortAudio）用于麦克风输入。打包脚本从已安装依赖中收集许可。独立 JVM 状态机测试使用 Kotlin 2.2.10（Apache-2.0）与 JUnit 4.13.2（EPL-1.0），不把测试依赖打进 APK。
 
+Windows 桌面命令回归通过 [pywin32](https://github.com/mhammond/pywin32) 311（PSF）调用系统 Shell 验证桌面状态。
+
 Windows 输入转换使用 [Python-SoXR 1.2.0](https://github.com/dofuuz/python-soxr/tree/v1.2.0)（LGPL-2.1-or-later，原始源码和构建说明在该版本中），分句使用 [webrtcvad-wheels 2.0.14.post1](https://pypi.org/project/webrtcvad-wheels/2.0.14.post1/)（MIT 与内含的 WebRTC 许可）。两者通过独立的 Python 原生扩展随 Windows 包提供，保留实际 wheel 的许可证和许可文本。Android 继续使用其原生音频实现。
 
 录音回放实验使用 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) 的 SenseVoice INT8 转换。模型遵循 [SenseVoiceSmall 上游说明](https://github.com/FunAudioLLM/SenseVoice#license) 中的模型条款，评测模型和样本不随 App 分发。
