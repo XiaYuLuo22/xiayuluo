@@ -5,6 +5,7 @@ from ctypes import wintypes
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -40,7 +41,11 @@ if (process.argv[2] === 'login') {{
 """, encoding='utf-8')
     data_dir = directory / 'memory'
     data_dir.mkdir()
-    (data_dir / 'speech.json').write_text('{"schema":1,"enabled":false,"voice_id":""}', encoding='ascii')
+    (data_dir / 'speech.json').write_text('{"schema":1,"enabled":true,"voice_id":""}', encoding='ascii')
+    node = shutil.which('node')
+    if node is None:
+        raise RuntimeError('The native companion test requires the Node.js launcher.')
+    subprocess.run([node, str(entry), 'login', 'status'], check=True, timeout=20, capture_output=True)
     return launcher
 
 
@@ -238,6 +243,27 @@ def wait_for_companion(client, expected):
     raise RuntimeError('The installed companion did not publish its expected line.')
 
 
+def unavailable_output(issue):
+    return issue.startswith(('Windows 没有可用的默认音频输出', '无法打开 Windows 音频输出', '无法读取 Windows 音频输出设备'))
+
+
+def verify_startup_greeting(client):
+    deadline = time.monotonic() + 22
+    while time.monotonic() < deadline:
+        greeting = client.get('/api/greeting').raise_for_status().json()
+        if greeting['phase'] == 'played':
+            status = client.get('/api/speech').raise_for_status().json()
+            if status['output'].get('frames', 0) > 0:
+                return {'phase': 'played_to_windows_output', 'output': status['output']}
+            raise RuntimeError('The installed startup greeting did not report non-silent output.')
+        if greeting['phase'] == 'error' and unavailable_output(greeting['message']):
+            return {'phase': 'windows_output_unavailable', 'reason': greeting['message']}
+        if greeting['phase'] not in ('waiting', 'queued'):
+            raise RuntimeError(f'The startup greeting did not try to play: {greeting}.')
+        time.sleep(.15)
+    raise RuntimeError('The installed app never attempted its automatic startup greeting.')
+
+
 def verify_voice_preview(client):
     input_status = client.get('/api/voice').raise_for_status().json()
     if input_status['endpoint_ms'] != 1800 or input_status['running']:
@@ -252,7 +278,7 @@ def verify_voice_preview(client):
             if output.get('frames', 0) > 0:
                 return {'phase': 'played_to_windows_output', 'output': output, 'endpoint_ms': input_status['endpoint_ms']}
             issue = status['output_error']
-            if issue.startswith(('Windows 没有可用的默认音频输出', '无法打开 Windows 音频输出')):
+            if unavailable_output(issue):
                 return {'phase': 'windows_output_unavailable', 'reason': issue, 'endpoint_ms': input_status['endpoint_ms']}
             raise RuntimeError(f'Native voice preview did not produce audio: {issue or status["message"]}')
         time.sleep(.15)
@@ -300,6 +326,7 @@ def verify(executable, version, evidence=None):
                 automatic = window_status(user32, handle)
                 if automatic['caption'] or not automatic['topmost']:
                     raise RuntimeError('Windows launch did not enter the native desktop pet.')
+                startup_greeting = verify_startup_greeting(client)
                 wait_for_companion(client, FIRST_LINE)
                 speech = client.get('/api/speech').raise_for_status().json()
                 if not speech['available'] or speech['engine'] != 'character':
@@ -333,6 +360,9 @@ def verify(executable, version, evidence=None):
                           'floating_controls': bubbles, 'same_window_restored': True, 'started_in_pet': True,
                           'click_through': True, 'size_presets': [small, compact['logical_size'], large], **animation}
                 report['voice_preview'] = verify_voice_preview(client)
+                report['startup_greeting'] = startup_greeting
+                devices = client.get('/api/speech/outputs').raise_for_status().json()
+                report['windows_playback_endpoints'] = len(devices['items'])
 
             stop_child(process)
             port = reserve_port()

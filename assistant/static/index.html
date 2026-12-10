@@ -103,6 +103,7 @@
             <dl class="room-status-list">
               <div><dt>对话连接</dt><dd id="room-model-status">正在读取</dd></div>
               <div><dt>回复朗读</dt><dd id="room-speech-status">正在读取</dd></div>
+              <div id="room-companion-row" hidden><dt>主动对话</dt><dd id="room-companion-status">正在读取</dd></div>
               <div><dt>主动建议</dt><dd id="room-proactive-status">正在读取</dd></div>
             </dl>
             <p id="room-speech-issue" class="room-mic-note" role="status" hidden></p>
@@ -197,7 +198,7 @@
           <h2>桌宠</h2>
           <label for="desktop-pet-size">人物大小</label>
           <select id="desktop-pet-size"><option value="small">小</option><option value="medium">中</option><option value="large">大</option></select>
-          <label><input id="companion-enabled" type="checkbox"> 主动陪伴聊天</label>
+          <label><input id="companion-enabled" type="checkbox"> 主动对话</label>
           <p id="companion-status" role="status"></p>
           <p>空闲时用已登录 ChatGPT 的 Codex 接话和选择动作。陪伴短句保存在本机，重启后可以继续聊。按住 Ctrl 滚动桌宠可调整大小。</p>
         </div>
@@ -213,6 +214,11 @@
           <h2>夏鱼洛的声音</h2>
           <p id="speech-profile-status" role="status" aria-live="polite">尚未读取本地音色。</p>
           <p id="speech-output-status" role="status" hidden></p>
+          <div id="speech-device-controls" class="control-fields" hidden>
+            <label for="speech-device">播放设备<select id="speech-device" disabled><option value="">Windows 默认输出</option></select></label>
+            <button id="speech-device-refresh" type="button" class="secondary-button">刷新输出设备</button>
+            <p id="speech-device-note" role="status"></p>
+          </div>
           <button type="button" id="speech-profile-preview" class="secondary-button" disabled>试听音色</button>
           <button type="button" id="speech-profile-stop" class="secondary-button" disabled>停止试听 / 朗读</button>
           <details id="speech-profile-details" class="settings-details"><summary>选择音色、语速与音量</summary>

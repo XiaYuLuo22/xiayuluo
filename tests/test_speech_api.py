@@ -66,6 +66,7 @@ def test_headless_speech_reports_unavailable_without_opening_audio(client_factor
 @pytest.mark.parametrize('method,path,body', [('get', '/api/speech', None),
     ('post', '/api/speech', {'enabled': False}), ('post', '/api/speech/stop', {}),
     ('post', '/api/speech/preview', {'generation': 0}),
+    ('get', '/api/speech/outputs', None), ('post', '/api/speech/output', {'device': None}),
     ('post', '/api/speech/speak', {'text': '你好', 'generation': 0})])
 def test_speech_routes_require_local_authorization(client_factory, method, path, body):
     client, _ = client_factory()
@@ -149,6 +150,7 @@ def test_updates_block_new_speech_but_never_block_stop_or_disable(client_factory
 @pytest.mark.parametrize('method,path,body', [('get', '/api/speech', None),
     ('post', '/api/speech', {'enabled': False}), ('post', '/api/speech/stop', {}),
     ('post', '/api/speech/preview', {'generation': 0}),
+    ('get', '/api/speech/outputs', None), ('post', '/api/speech/output', {'device': None}),
     ('post', '/api/speech/speak', {'text': '不允许远程发声', 'generation': 0})])
 def test_phone_cannot_remote_control_computer_speaker(client_factory, tmp_path, method, path, body):
     client, _ = client_factory(settings=Settings(api_key='fixture', chat_provider='api', data_dir=str(tmp_path), mobile_enabled=True))

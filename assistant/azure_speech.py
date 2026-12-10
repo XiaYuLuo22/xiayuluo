@@ -49,7 +49,7 @@ class AzureSpeechVoice:
     def preferences(self, rate, volume):
         self.rate, self.volume = rate, volume
 
-    def speak(self, text, cancelled):
+    def speak(self, text, cancelled, *, output_id=None, begin_output=lambda: True):
         if cancelled():
             return
         if not self.volume:
@@ -57,14 +57,14 @@ class AzureSpeechVoice:
         if self.config.issue:
             raise AzureSpeechError(self.config.issue)
         try:
-            return asyncio.run(self._cancellable_speech(text, cancelled))
+            return asyncio.run(self._cancellable_speech(text, cancelled, output_id, begin_output))
         except httpx.TimeoutException:
             raise AzureSpeechError('微软晓伊连接或合成超时，请检查网络后再试听。') from None
         except httpx.RequestError:
             raise AzureSpeechError('无法连接微软 Azure Speech，请检查网络和地区。') from None
 
-    async def _cancellable_speech(self, text, cancelled):
-        task = asyncio.create_task(self._request_speech(text, cancelled))
+    async def _cancellable_speech(self, text, cancelled, output_id, begin_output):
+        task = asyncio.create_task(self._request_speech(text, cancelled, output_id, begin_output))
         try:
             while not task.done() and not cancelled():
                 await asyncio.wait((task,), timeout=.05)
@@ -75,7 +75,7 @@ class AzureSpeechVoice:
                 task.cancel()
             await asyncio.gather(task, return_exceptions=True)
 
-    async def _request_speech(self, text, cancelled):
+    async def _request_speech(self, text, cancelled, output_id, begin_output):
         relative_rate = round(100 * (self.rate / 180 - 1))
         ssml = ('<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="zh-CN">'
                 f'<voice name="{AZURE_SPEAKER}"><prosody rate="{relative_rate:+d}%">'
@@ -100,9 +100,9 @@ class AzureSpeechVoice:
                 content_type = response.headers.get('content-type', '').split(';', 1)[0].strip().lower()
                 if not (content_type.startswith('audio/') or content_type == 'application/octet-stream'):
                     raise AzureSpeechError('微软晓伊返回了无法播放的音频。')
-                return await self._play(response.aiter_bytes(chunk_size=2400), cancelled)
+                return await self._play(response.aiter_bytes(chunk_size=2400), cancelled, output_id, begin_output)
 
-    async def _play(self, chunks, cancelled):
+    async def _play(self, chunks, cancelled, output_id, begin_output):
         import numpy as np
         import sounddevice as sd
         import soxr
@@ -118,7 +118,9 @@ class AzureSpeechVoice:
                 if len(chunk) % 2 or length > MAX_AUDIO_BYTES:
                     raise AzureSpeechError('微软晓伊返回了无法播放的音频。')
                 if output is None:
-                    output = open_output(sd, SAMPLE_RATE)
+                    if not begin_output():
+                        return
+                    output = open_output(sd, SAMPLE_RATE, output_id)
                     if output.rate != SAMPLE_RATE:
                         resampler = soxr.ResampleStream(SAMPLE_RATE, output.rate, 1, dtype='float32', quality='LQ')
                 samples = np.frombuffer(chunk, dtype='<i2').astype(np.float32) * (self.volume / 32768)

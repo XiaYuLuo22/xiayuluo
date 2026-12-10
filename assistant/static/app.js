@@ -82,7 +82,7 @@ function renderSpeech() {
   $('#stop-speaking').hidden = !(speechState.speaking || speechState.phase === 'queued');
   $('#room-stop-speaking').hidden = $('#stop-speaking').hidden;
   const playing = speechState.speaking || speechState.phase === 'queued';
-  $('#room-stage').dataset.speaking = String(speechKnown && speechState.speaking === true);
+  $('#room-stage').dataset.speaking = String(speechKnown && (speechState.playing_audio ?? speechState.speaking) === true);
   $('#room-speech-status').textContent = !speechKnown ? '状态未核实' : playing ? '正在朗读'
     : !speechState.available ? '暂不可用' : enabled ? '已开启' : '已关闭';
   $('#speech-status').textContent = !speechKnown ? '无法核实系统朗读状态；文字聊天仍可使用。'
@@ -95,7 +95,10 @@ function renderRoomAudio() {
   const output = speechKnown && speechState.output;
   const voiceIssue = voiceInfo?.reply_audio_error ? voiceInfo.reply_audio : '';
   const setupIssue = speechKnown && nativeControlOwner() && speechState.phase === 'error' ? speechState.reason : '';
-  const issue = (speechKnown && speechState.output_error) || setupIssue || (!output?.frames ? voiceIssue : '');
+  const greeting = speechKnown && speechState.startup_greeting;
+  const startupIssue = greeting?.phase === 'muted' ? (!speechState.enabled ? greeting.message : '')
+    : ['error', 'unavailable'].includes(greeting?.phase) && !output?.frames ? greeting.message : '';
+  const issue = (speechKnown && speechState.output_error) || setupIssue || (!output?.frames ? voiceIssue : '') || startupIssue;
   const notice = $('#room-speech-issue');
   notice.textContent = issue || '';
   notice.hidden = !issue;
@@ -197,6 +200,7 @@ function renderSpeechProfile() {
   const owner = localTrainingOwner();
   $('#speech-personalization').hidden = !owner;
   const ready = owner && nativeControlOwner() && speechKnown && speechState.available;
+  $('#speech-device-controls').hidden = !nativeControlOwner();
   const disabled = !ready || speechChanging || speechVoicesLoading;
   if (ready && !speechVoices.length && speechState.voices?.length) setSpeechVoices(speechState.voices);
   for (const id of ['speech-voice', 'speech-rate', 'speech-volume', 'speech-voices-refresh', 'speech-profile-save']) $("#" + id).disabled = disabled;
@@ -257,6 +261,47 @@ async function previewSpeech() {
 $('#speech-profile-preview').addEventListener('click', guarded(() => { if (!speechProfileDirty) return previewSpeech(); }));
 $('#room-speech-preview').addEventListener('click', guarded(previewSpeech));
 $('#speech-profile-stop').addEventListener('click', () => void stopSpeech());
+
+let speechDevicesBusy = false;
+async function refreshSpeechDevices() {
+  if (!nativeControlOwner() || speechDevicesBusy) return;
+  speechDevicesBusy = true;
+  const select = $('#speech-device');
+  const refresh = $('#speech-device-refresh');
+  const note = $('#speech-device-note');
+  select.disabled = refresh.disabled = true;
+  try {
+    const result = await json('/api/speech/outputs');
+    const system = result.items.find(item => item.default);
+    const option = (id, label, disabled = false) => {
+      const node = el('option', '', label); node.value = id; node.disabled = disabled; return node;
+    };
+    select.replaceChildren(option('', system ? `Windows 默认 · ${system.name}` : 'Windows 默认输出'),
+      ...result.items.map(item => option(item.id, `${item.name} · ${item.host}`, !item.selectable)));
+    if (result.selected && !result.items.some(item => item.id === result.selected && item.selectable)) {
+      select.prepend(option(result.selected, '之前选择的播放设备不可用', true));
+    }
+    select.value = result.selected || '';
+    note.textContent = result.warning || (result.items.length
+      ? '内置音色和微软晓伊使用这里选择的设备。Windows 系统音色跟随系统输出。'
+      : 'Windows 没有返回播放设备。');
+    select.disabled = false;
+  } catch (error) { note.textContent = error.message; }
+  finally { speechDevicesBusy = false; refresh.disabled = false; }
+}
+$('#speech-device-refresh').addEventListener('click', () => void refreshSpeechDevices());
+$('#speech-device').addEventListener('change', guarded(async (event) => {
+  const version = ++speechVersion;
+  speechDevicesBusy = true;
+  event.target.disabled = $('#speech-device-refresh').disabled = true;
+  try {
+    const info = await post('/api/speech/output', { device: event.target.value || null });
+    if (version === speechVersion) acceptSpeech(info);
+  } finally {
+    speechDevicesBusy = false;
+    await refreshSpeechDevices();
+  }
+}));
 
 let autonomyState = null, visualLoopState = null, localControlsLoading = false, localControlsChanging = false, localControlVersion = 0;
 let lastGoalQuestion = 0;
@@ -774,6 +819,8 @@ async function claimGreeting() {
     if (result.greeting?.id === 'startup') {
       greetingKnown = true;
       transientNotice('greeting', result.greeting.message, 'startup');
+      showPetUtterance(result.greeting.message, 'greeting');
+      $('#room-stage').dispatchEvent(new CustomEvent('companion-motion', { detail: 'wave' }));
     } else if (!result.pending) greetingKnown = true;
     else setTimeout(() => void claimGreeting(), 1000);
   } catch { greetingKnown = true; } // Unsupported/headless hosts never get fabricated greetings.
@@ -926,29 +973,33 @@ async function startDesktopPet() {
 }
 
 let companionPoll = false, companionVersion = 0, lastCompanionTurn = 0, companionTimer;
+function showPetUtterance(text, source) {
+  const bubble = $('#pet-utterance');
+  clearTimeout(companionTimer);
+  bubble.dataset.source = source;
+  bubble.textContent = text;
+  bubble.hidden = !text;
+  if (text) companionTimer = setTimeout(() => { bubble.hidden = true; }, 10000);
+}
 function renderCompanion(info) {
   $('#companion-enabled').checked = info.enabled;
   $('#companion-enabled').disabled = !info.available;
   $('#companion-status').textContent = !info.available ? '桌宠正在准备。'
     : !info.enabled ? '主动陪伴已暂停。'
-    : info.failure || (info.thinking ? '夏鱼洛正在想下一句话…' : '主动陪伴运行中。');
+    : info.failure || (info.thinking ? '夏鱼洛正在想下一句话…' : '主动对话已开启，重启后继续。');
+  $('#room-companion-row').hidden = !info.available;
+  $('#room-companion-status').textContent = info.enabled ? (info.thinking ? '正在想下一句' : '已开启') : '已暂停';
   const stage = $('#room-stage');
   const bubble = $('#pet-utterance');
   if (!info.enabled || !info.last) {
-    clearTimeout(companionTimer);
-    bubble.hidden = true;
+    if (bubble.dataset.source === 'companion') showPetUtterance('', 'companion');
     return;
   }
   if (info.last.id <= lastCompanionTurn) return;
   lastCompanionTurn = info.last.id;
   stage.dispatchEvent(new CustomEvent('companion-motion', { detail: info.last.motion }));
-  clearTimeout(companionTimer);
-  bubble.textContent = info.last.message;
-  bubble.hidden = !info.last.message;
-  if (!bubble.hidden) {
-    void refreshSpeech();
-    companionTimer = setTimeout(() => { bubble.hidden = true; }, 10000);
-  }
+  if (info.last.message) showPetUtterance(info.last.message, 'companion');
+  void refreshSpeech();
 }
 async function refreshCompanion() {
   if (!state.token || !desktopPet.size || companionPoll || document.hidden) return;
@@ -975,7 +1026,7 @@ $('#companion-enabled').addEventListener('change', guarded(async (event) => {
 }));
 
 async function refreshSettings() {
-  await Promise.all([refreshTrainingProtection(), refreshCloudSync(), refreshLocalControls(), refreshVoiceInputs()]);
+  await Promise.all([refreshTrainingProtection(), refreshCloudSync(), refreshLocalControls(), refreshVoiceInputs(), refreshSpeechDevices()]);
 }
 
 async function openView(view) {

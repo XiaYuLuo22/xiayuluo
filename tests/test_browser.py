@@ -1245,8 +1245,18 @@ def test_desktop_room_shows_playback_failure_and_can_preview_without_auto_readin
     from test_speech_api import SpeechStub
 
     class Speech(SpeechStub):
+        output_id = None
+
         def status(self):
-            return {**super().status(), 'output_error': 'Windows 没有可用的默认音频输出。'}
+            return {**super().status(), 'output_error': '' if self.output_id else 'Windows 没有可用的默认音频输出。'}
+
+        def outputs(self):
+            return {'selected': self.output_id, 'items': [{'id': 'c' * 24, 'name': '我的耳机',
+                'host': 'Windows WASAPI', 'default': False, 'selectable': True}]}
+
+        def configure_output(self, device):
+            self.output_id = device
+            return self.stop()
 
     _, app = browser_app
     native = Speech()
@@ -1261,6 +1271,11 @@ def test_desktop_room_shows_playback_failure_and_can_preview_without_auto_readin
         playwright_api.expect(page.locator('#room-stop-speaking')).to_be_visible()
         assert native.calls == [('你好，我是夏鱼洛。你说完，我就接着回答。', 'preview', 0)]
         assert not native.enabled
+        page.locator('[data-view="settings"]').click()
+        page.locator('#speech-device').select_option('c' * 24)
+        playwright_api.expect(page.locator('#speech-device')).to_be_enabled()
+        assert native.output_id == 'c' * 24
+        playwright_api.expect(page.locator('#speech-device')).to_have_value('c' * 24)
 
 
 def test_reply_speech_stop_and_switch_are_independent_of_microphone(page, browser_app):
@@ -1738,6 +1753,7 @@ def test_browser_startup_greeting_retries_pending_without_creating_history_or_do
     page.route('**/api/proactive', proactive)
     page.reload()
     playwright_api.expect(page.locator('#room-notice-slot .startup-greeting')).to_contain_text('你好，我是夏鱼洛', timeout=6000)
+    playwright_api.expect(page.locator('#pet-utterance')).to_contain_text('你好，我是夏鱼洛')
     page.evaluate('async () => { await claimGreeting(); await claimGreeting(); }')
     assert calls == ['POST', 'POST'] and not speech_calls
     assert not app.state.memory.sessions() and page.locator('#messages .message').count() == 0

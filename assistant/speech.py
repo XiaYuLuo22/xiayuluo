@@ -10,10 +10,11 @@ import sys
 from tempfile import NamedTemporaryFile
 from threading import Condition, Event, RLock, Thread
 import time
+from typing import Callable
 from uuid import uuid4
 
 from .azure_speech import AZURE_VOICE_ID, AZURE_VOICE_NAME, AzureSpeechConfig, AzureSpeechError, AzureSpeechVoice
-from .character_voice import CHARACTER_VOICE_DIR, CHARACTER_VOICE_ID, CHARACTER_VOICE_NAME, CharacterVoice, PlaybackError
+from .character_voice import CHARACTER_VOICE_DIR, CHARACTER_VOICE_ID, CHARACTER_VOICE_NAME, CharacterVoice, PlaybackError, output_devices
 
 
 DEFAULT_RATE = 180
@@ -101,6 +102,7 @@ class SpeechTicket:
     done: Event = field(default_factory=Event)
     cancelled: bool = False
     error: str = ''
+    play_when: Callable[[], bool] | None = None
 
 
 class _SystemDriver:
@@ -193,8 +195,12 @@ class _WindowsDriver:
     def preferences(self, rate, volume):
         self.active.preferences(rate, volume)
 
-    def speak(self, text, cancelled):
-        return self.active.speak(text, cancelled)
+    def speak_output(self, text, cancelled, output_id, begin_output):
+        if self.active is self.system:
+            if begin_output():
+                return self.system.speak(text, cancelled)
+            return None
+        return self.active.speak(text, cancelled, output_id=output_id, begin_output=begin_output)
 
     def close(self):
         if self.system is not None:
@@ -206,6 +212,7 @@ class NativeSpeech:
 
     def __init__(self, data_dir, *, platform=None, driver_factory=None, azure=None):
         self.path = Path(data_dir) / 'speech.json'
+        self.output_path = self.path.with_name('speech-output.json')
         self.platform = platform or sys.platform
         self.azure = azure or AzureSpeechConfig()
         self.lock = RLock()
@@ -228,8 +235,12 @@ class NativeSpeech:
         self.truncated = False
         self.output = {}
         self.output_error = ''
+        self.output_id = None
+        self.output_warning = ''
+        self.playing_audio = False
         self.ready = Event()
         self._load()
+        self._load_output()
         if driver_factory is None:
             if self.platform != 'win32':
                 self.reason = '系统回复朗读仅在 Windows 原生 App 中运行；浏览器/云端不播放电脑声音。'
@@ -293,11 +304,68 @@ class NativeSpeech:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
 
+    def _load_output(self):
+        try:
+            with self.output_path.open('rb') as source:
+                raw = source.read(513)
+            if len(raw) > 512:
+                raise ValueError('invalid output settings')
+            device = json.loads(raw)['device']
+            if device is not None and (not isinstance(device, str) or not re.fullmatch(r'[a-f0-9]{24}', device)):
+                raise ValueError('invalid output device')
+            self.output_id = device
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, KeyError, TypeError):
+            self.output_warning = '音频输出设置无法读取，请重新选择扬声器或耳机。'
+
+    def outputs(self):
+        if self.platform != 'win32':
+            raise ValueError('输出设备选择仅在 Windows App 可用。')
+        try:
+            import sounddevice as sd
+        except (ImportError, OSError) as error:
+            raise ValueError('Windows 音频输出组件暂不可用。') from error
+        devices = output_devices(sd)
+        with self.lock:
+            return {'items': [{key: item[key] for key in ('id', 'name', 'host', 'default', 'selectable')}
+                              for item in devices], 'selected': self.output_id, 'warning': self.output_warning}
+
+    def configure_output(self, device):
+        if self.platform != 'win32':
+            raise ValueError('输出设备选择仅在 Windows App 可用。')
+        with self.condition:
+            if device is not None and not any(item['id'] == device and item['selectable']
+                                               for item in self.outputs()['items']):
+                raise ValueError('所选扬声器或耳机不可用，请刷新设备后重新选择。')
+            temporary = None
+            try:
+                self.output_path.parent.mkdir(parents=True, exist_ok=True)
+                with NamedTemporaryFile('w', encoding='utf-8', dir=self.output_path.parent,
+                                        prefix='.speech-output-', delete=False) as output:
+                    temporary = Path(output.name)
+                    json.dump({'device': device}, output)
+                    output.flush()
+                    os.fsync(output.fileno())
+                temporary.replace(self.output_path)
+            except OSError as error:
+                raise ValueError('无法保存音频输出设备。') from error
+            finally:
+                if temporary is not None:
+                    temporary.unlink(missing_ok=True)
+            self.output_id, self.output_warning = device, ''
+            self.output, self.output_error = {}, ''
+            self.generation += 1
+            self._cancel_locked()
+            self.condition.notify_all()
+            return self.status()
+
     def status(self):
         with self.lock:
             selected = self.voice_id or next(
                 (voice['id'] for voice in self._voice_options if voice['chinese'] and voice['local']), '')
             state = {'available': self.available, 'enabled': self.enabled, 'speaking': self.active is not None,
+                     'playing_audio': self.playing_audio,
                      'phase': self.phase, 'message': self.warning or self.message, 'reason': self.reason,
                      'engine': {CHARACTER_VOICE_ID: 'character', AZURE_VOICE_ID: 'azure'}.get(selected, 'system'),
                      'voice_id': self.voice_id,
@@ -306,7 +374,8 @@ class NativeSpeech:
                      'voices': self.voices(), 'rate': self.rate, 'volume': self.volume,
                      'personalization_available': self.personalization_available,
                      'truncated': self.truncated, 'generation': self.generation, 'output': dict(self.output),
-                     'output_error': self.output_error or (MUTED_OUTPUT if self.enabled and not self.volume else '')}
+                     'output_id': self.output_id,
+                     'output_error': self.output_error or self.output_warning or (MUTED_OUTPUT if self.enabled and not self.volume else '')}
             if self.platform == 'win32':
                 state['azure_speech'] = self.azure.status()
                 if selected == AZURE_VOICE_ID and self.enabled:
@@ -364,7 +433,7 @@ class NativeSpeech:
             self.condition.notify_all()
             return self.status()
 
-    def say(self, text, *, source='chat', expected_generation=None):
+    def say(self, text, *, source='chat', expected_generation=None, play_when=None):
         if not isinstance(text, str) or len(text) > 100000:
             raise ValueError('朗读文本过长或格式不正确。')
         cleaned, truncated = speech_text(text)
@@ -373,7 +442,7 @@ class NativeSpeech:
         with self.condition:
             if expected_generation is not None and (type(expected_generation) is not int or expected_generation != self.generation):
                 raise ValueError('朗读状态已改变，旧回复不会继续播放。')
-            if self.background_blocked and source in self.BACKGROUND_SOURCES:
+            if self.background_blocked and source in self.BACKGROUND_SOURCES and not (source == 'companion' and play_when):
                 raise ValueError('麦克风开启时，后台提示仅显示文字。')
             if self.closing or (not self.enabled and source != 'preview'):
                 raise ValueError('回复朗读已关闭。')
@@ -384,7 +453,7 @@ class NativeSpeech:
             if self.voice_id == AZURE_VOICE_ID and not any(voice['id'] == AZURE_VOICE_ID for voice in self._voice_options):
                 raise ValueError(self.azure.issue or '微软晓伊不可用，请检查声音设置。')
             self._cancel_locked()
-            ticket = SpeechTicket(cleaned, source, truncated)
+            ticket = SpeechTicket(cleaned, source, truncated, play_when=play_when)
             self.pending = ticket
             self.truncated = truncated
             self.output = {}
@@ -459,21 +528,36 @@ class NativeSpeech:
                     ticket, self.pending = self.pending, None
                     self.active = ticket
                     voice_id = self.voice_id or chinese['id']
-                    rate, volume = self.rate, self.volume
+                    rate, volume, output_id = self.rate, self.volume, self.output_id
                     callback = self.activity_callback
                     self.phase = 'speaking'
-                    self.message = ('正在使用微软晓伊朗读，语音识别已暂停。' if voice_id == AZURE_VOICE_ID
-                                    else '正在本地朗读，语音识别已暂停。')
-                try:
-                    output = None
+                    self.message = '正在准备朗读。'
+                output = None
+
+                def cancelled():
+                    return ticket.cancelled or self.closing
+
+                def begin_output():
+                    if cancelled() or (ticket.play_when is not None and not ticket.play_when()):
+                        ticket.cancelled = True
+                        return False
                     if callback:
                         callback(True)
+                    with self.lock:
+                        self.playing_audio = True
+                        self.message = ('正在使用微软晓伊朗读。' if voice_id == AZURE_VOICE_ID else '正在本地朗读。')
+                    return True
+
+                try:
                     if not ticket.cancelled:
                         driver.select(voice_id)
                         if self.personalization_available:
                             driver.preferences(rate, volume)
-                        if not ticket.cancelled and not self.closing:
-                            output = driver.speak(ticket.spoken_text, lambda: ticket.cancelled or self.closing)
+                        if not cancelled():
+                            if hasattr(driver, 'speak_output'):
+                                output = driver.speak_output(ticket.spoken_text, cancelled, output_id, begin_output)
+                            elif begin_output():
+                                output = driver.speak(ticket.spoken_text, cancelled)
                 except (AzureSpeechError, PlaybackError) as error:
                     if not ticket.cancelled:
                         ticket.error = str(error)
@@ -484,14 +568,15 @@ class NativeSpeech:
                             CHARACTER_VOICE_ID: '夏鱼洛音色播放失败，请检查 Windows 的默认音频输出。',
                         }.get(voice_id, '系统朗读失败，请检查系统中文声音和音频输出设备。')
                 finally:
-                    # Let the last output buffers drain before re-enabling ASR.
-                    time.sleep(.3)
-                    if callback:
+                    if self.playing_audio and callback:
+                        # Let the last output buffers drain before re-enabling ASR.
+                        time.sleep(.3)
                         try:
                             callback(False)
                         except Exception:
                             pass
                     with self.condition:
+                        self.playing_audio = False
                         self.active = None
                         if self.pending is None:
                             self.phase = 'idle'

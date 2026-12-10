@@ -1,5 +1,7 @@
 """Local observation/greeting grants never leak through the paired gateway."""
 import asyncio
+from threading import Event
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -18,6 +20,31 @@ def enable_fixture(client):
     observer.screen.platform = 'win32'
     observer.screen.enabled = True
     return observer
+
+
+def request_native_launch(client, native):
+    say = native.say
+
+    def queue(*args, **kwargs):
+        say(*args, **kwargs)
+        done = Event()
+        done.set()
+        return SimpleNamespace(done=done, error='', cancelled=False)
+
+    native.say = queue
+    client.app.state.presentation = 'desktop'
+    client.app.state.native_window_open = True
+    client.app.state.native_startup_requested = True
+
+
+def claim_startup_greeting(client):
+    deadline = time.monotonic() + 4
+    while time.monotonic() < deadline:
+        result = client.post('/api/greeting').raise_for_status()
+        if not result.json()['pending']:
+            return result.json()
+        time.sleep(.04)
+    pytest.fail('The startup greeting never resolved.')
 
 
 def test_observation_off_by_default_and_unavailable_in_headless(client_factory):
@@ -99,11 +126,12 @@ def test_native_greeting_text_and_local_audio_once_never_saved(client_factory):
     client.app.state.presentation = 'desktop'
     assert client.post('/api/greeting').json()['pending']
     assert not native.calls
-    client.app.state.native_window_open = True
-    greeting = client.post('/api/greeting').json()
+    request_native_launch(client, native)
+    greeting = claim_startup_greeting(client)
     assert greeting['greeting']['id'] == 'startup' and not greeting['pending']
     assert '夏鱼洛' in greeting['greeting']['message']
     assert native.calls == [(greeting['greeting']['message'], 'greeting', 0)]
+    assert client.get('/api/greeting').json()['phase'] == 'played'
     assert client.post('/api/greeting').json() == {'greeting': None, 'pending': False}
     assert len(native.calls) == 1 and not records
     assert client.get('/api/sessions').json() == []
@@ -115,16 +143,18 @@ def test_native_greeting_text_and_local_audio_once_never_saved(client_factory):
 def test_greeting_audio_unavailable_does_not_break_text_or_retry(client_factory, mode):
     client, _ = client_factory()
     native = attach(client)
-    client.app.state.native_window_open = True
     if mode == 'muted':
         native.enabled = False
     elif mode == 'failure':
         native.fail = RuntimeError('private-audio-driver-details')
     else:
         client.app.state.updating = True
-    result = client.post('/api/greeting')
-    assert result.status_code == 200 and 'private-audio' not in result.text
-    assert bool(result.json()['greeting']) == (mode != 'updating')
+    request_native_launch(client, native)
+    result = claim_startup_greeting(client)
+    assert bool(result['greeting']) == (mode != 'updating')
+    status = client.get('/api/greeting')
+    assert 'private-audio' not in status.text
+    assert status.json()['phase'] == {'muted': 'muted', 'failure': 'error', 'updating': 'waiting'}[mode]
     assert not native.calls
     assert not client.post('/api/greeting').json()['greeting']
 
@@ -134,7 +164,7 @@ def test_user_question_suppresses_delayed_startup_greeting(client_factory):
     native = attach(client)
     session = client.post('/api/sessions').json()['id']
     assert events(client.post('/api/chat', json={'session_id': session, 'message': '你好'}))[-1]['type'] == 'done'
-    client.app.state.native_window_open = True
+    request_native_launch(client, native)
     assert not client.post('/api/greeting').json()['greeting']
     assert not native.calls
 
@@ -142,25 +172,26 @@ def test_user_question_suppresses_delayed_startup_greeting(client_factory):
 def test_greeting_waits_for_system_audio_initialization_without_claiming_or_replaying(client_factory):
     client, _ = client_factory()
     native = attach(client)
-    client.app.state.native_window_open = True
     original = native.status
     native.status = lambda: {**original(), 'available': False, 'phase': 'starting'}
+    request_native_launch(client, native)
     assert client.post('/api/greeting').json() == {'greeting': None, 'pending': True}
     assert not client.app.state.greeting_claimed and not native.calls
     native.status = original
-    assert client.post('/api/greeting').json()['greeting']['id'] == 'startup'
+    assert claim_startup_greeting(client)['greeting']['id'] == 'startup'
     assert len(native.calls) == 1
     assert not client.post('/api/greeting').json()['greeting']
 
 
-def test_greeting_does_not_wait_forever_for_a_broken_audio_driver(client_factory):
+def test_greeting_does_not_wait_forever_for_a_broken_audio_driver(client_factory, monkeypatch):
     client, _ = client_factory()
     native = attach(client)
-    client.app.state.native_window_open = True
+    monkeypatch.setattr('assistant.server.STARTUP_SPEECH_READY_SECONDS', .1)
     native.status = lambda: {'available': False, 'phase': 'starting', 'enabled': True}
-    client.app.state.greeting_wait_started = -100
-    assert client.post('/api/greeting').json()['greeting']['id'] == 'startup'
+    request_native_launch(client, native)
+    assert claim_startup_greeting(client)['greeting']['id'] == 'startup'
     assert not native.calls
+    assert client.get('/api/greeting').json()['phase'] == 'unavailable'
 
 
 def test_new_chat_awaits_background_lock_cleanup_before_codex(client_factory):

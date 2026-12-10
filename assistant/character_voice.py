@@ -1,5 +1,6 @@
 """Bundled offline Mandarin voice, with cancellable Windows audio playback."""
 from pathlib import Path
+from hashlib import sha256
 import re
 
 
@@ -49,7 +50,7 @@ class CharacterVoice:
         gain = min(2.4, .94 / max(peak, .001))
         return samples * (gain * self.volume)
 
-    def speak(self, text, cancelled):
+    def speak(self, text, cancelled, *, output_id=None, begin_output=lambda: True):
         import sounddevice as sd
         import soxr
 
@@ -67,7 +68,9 @@ class CharacterVoice:
                 if samples.size == 0:
                     continue
                 if output is None:
-                    output = open_output(sd, self.sample_rate)
+                    if not begin_output():
+                        return
+                    output = open_output(sd, self.sample_rate, output_id)
                 if output.rate != self.sample_rate:
                     samples = soxr.resample(samples, self.sample_rate, output.rate, quality='LQ')
                 output.write(samples, cancelled)
@@ -83,17 +86,43 @@ class CharacterVoice:
                 output.close(cancelled() or not completed)
 
 
-def open_output(sd, sample_rate):
+def output_devices(sd):
     try:
-        device = sd.query_devices(kind='output')
-    except (sd.PortAudioError, ValueError) as error:
-        raise PlaybackError('Windows 没有可用的默认音频输出，请在系统声音设置选择扬声器或耳机。') from error
-    name = str(device.get('name') or 'Windows 默认音频输出')[:200]
-    default = round(device['default_samplerate'])
-    for rate in dict.fromkeys((sample_rate, default)):
-        for channels in (1, 2):
+        hosts = sd.query_hostapis()
+        devices = []
+        for index, info in enumerate(sd.query_devices()):
+            if info['max_output_channels'] > 0:
+                host, name = hosts[info['hostapi']]['name'], info['name']
+                identifier = sha256(f'{host}\0{name}'.encode('utf-8')).hexdigest()[:24]
+                devices.append({'index': index, 'id': identifier, 'name': name[:200], 'host': host,
+                                'rate': round(info['default_samplerate']), 'channels': info['max_output_channels']})
+        # PortAudio's global default can be the legacy MME mapper. Prefer the
+        # shared WASAPI endpoint so the displayed name is the Windows device.
+        wasapi = next((host['default_output_device'] for host in hosts
+                       if 'wasapi' in host['name'].casefold()), -1)
+        default = wasapi if any(device['index'] == wasapi for device in devices) else sd.default.device[1]
+    except (sd.PortAudioError, ValueError, IndexError) as error:
+        raise PlaybackError('无法读取 Windows 音频输出设备，请检查系统声音设置。') from error
+    counts = {}
+    for device in devices:
+        counts[device['id']] = counts.get(device['id'], 0) + 1
+    return [{**device, 'default': device['index'] == default, 'selectable': counts[device['id']] == 1}
+            for device in devices]
+
+
+def open_output(sd, sample_rate, output_id=None):
+    devices = output_devices(sd)
+    matches = [device for device in devices if device['id'] == output_id] if output_id else [
+        device for device in devices if device['default']]
+    if len(matches) != 1:
+        raise PlaybackError('所选扬声器或耳机不可用，请在声音设置重新选择。' if output_id else
+                            'Windows 没有可用的默认音频输出，请在声音设置选择扬声器或耳机。')
+    device, = matches
+    name = device['name']
+    for rate in dict.fromkeys((device['rate'], sample_rate)):
+        for channels in (count for count in (2, 1) if count <= device['channels']):
             for dtype in ('float32', 'int16'):
-                options = {'device': device.get('index'), 'samplerate': rate, 'channels': channels, 'dtype': dtype}
+                options = {'device': device['index'], 'samplerate': rate, 'channels': channels, 'dtype': dtype}
                 try:
                     sd.check_output_settings(**options)
                     stream = sd.RawOutputStream(**options, blocksize=0)

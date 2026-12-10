@@ -132,6 +132,10 @@ class SpeechRequest(Payload):
     confirm_azure: bool = Field(default=False, strict=True)
 
 
+class SpeechOutputRequest(Payload):
+    device: str | None = Field(pattern='^[a-f0-9]{24}$')
+
+
 class AutonomyGoalRequest(Payload):
     goal: str = Field(min_length=1, max_length=2000)
     success_criteria: str = Field(min_length=1, max_length=1000)
@@ -148,6 +152,9 @@ class SpeechPlaybackRequest(Payload):
 
 class SpeakRequest(SpeechPlaybackRequest):
     text: str = Field(min_length=1, max_length=100000)
+
+
+STARTUP_SPEECH_READY_SECONDS = 5
 
 
 def sse(event):
@@ -186,6 +193,10 @@ def create_app(settings=None, *, memory=None, transport=None):
             app.state.autonomy_scheduler.cancel()
             with suppress(asyncio.CancelledError):
                 await app.state.autonomy_scheduler
+            if app.state.native_startup_task is not None:
+                app.state.native_startup_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await app.state.native_startup_task
             await app.state.autonomy.close()
             await app.state.companion.interrupt(clear=True)
             await app.state.visual_loop.close()
@@ -223,6 +234,8 @@ def create_app(settings=None, *, memory=None, transport=None):
     app.state.voice = None
     app.state.speech = None  # Only the owned native window initializes local TTS.
     app.state.native_window_open = False
+    app.state.native_startup_requested = False
+    app.state.native_startup_task = None
     app.state.set_desktop_pet = None
     app.state.resize_desktop_pet = None
     app.state.desktop_pet_enabled = False
@@ -230,7 +243,8 @@ def create_app(settings=None, *, memory=None, transport=None):
     app.state.pet_preferences = PetPreferences(settings.data_dir)
     desktop_pet_lock = asyncio.Lock()
     app.state.greeting_claimed = False
-    app.state.greeting_wait_started = None
+    app.state.startup_greeting = None
+    app.state.greeting_audio = {'phase': 'waiting', 'message': ''}
     app.state.autonomy_scheduler = None
     app.state.autonomy_context_signature = None
     app.state.autonomy_last_decision = None
@@ -345,14 +359,21 @@ def create_app(settings=None, *, memory=None, transport=None):
     def companion_ready():
         return app.state.resize_desktop_pet is not None and native_control_ready()
 
+    def voice_idle_for_companion():
+        voice = app.state.voice
+        status = voice.status() if voice is not None else {}
+        return not status.get('running') or (status.get('phase') == 'listening'
+            and not status.get('diagnostic') and not (status.get('capture') or {}).get('utterance_active'))
+
     def companion_eligible():
-        if not observation_eligible():
-            return False
-        voice, speech = app.state.voice, app.state.speech
-        listening = voice.status() if voice else {}
-        return not (listening.get('running') and (listening.get('diagnostic')
-                    or (listening.get('capture') or {}).get('utterance_active'))
-                    or (speech and speech.status().get('phase') == 'queued'))
+        speech = app.state.speech
+        return (observation_eligible() and voice_idle_for_companion()
+                and not (speech and speech.status().get('phase') == 'queued'))
+
+    def companion_audio_allowed():
+        return (companion_ready() and app.state.pet_preferences.companion and not active_sessions
+                and time.monotonic() >= app.state.input_active_until
+                and app.state.cloud_tasks.current_id is None and voice_idle_for_companion())
 
     def publish_companion_speech(message):
         speech = app.state.speech
@@ -360,7 +381,8 @@ def create_app(settings=None, *, memory=None, transport=None):
             current = speech.status()
             if current.get('available') and current.get('enabled'):
                 with suppress(ValueError, OSError):
-                    speech.say(message, source='companion', expected_generation=current['generation'])
+                    speech.say(message, source='companion', expected_generation=current['generation'],
+                               play_when=companion_audio_allowed)
 
     app.state.companion = Companion(settings, app.state.pet_preferences, dialogue, memory=memory, ready=companion_ready,
                                     can_begin=companion_eligible, publish=publish_companion_speech)
@@ -429,8 +451,58 @@ def create_app(settings=None, *, memory=None, transport=None):
         if app.state.speech is not None and app.state.autonomy_last_decision is not None:
             await asyncio.to_thread(app.state.speech.stop, 'autonomy')
 
+    async def begin_native_startup():
+        speech = app.state.speech
+        deadline = time.monotonic() + STARTUP_SPEECH_READY_SECONDS
+        while speech is not None and not app.state.greeting_claimed and native_control_ready():
+            current = speech.status()
+            if not current['enabled'] or current['phase'] != 'starting' or time.monotonic() >= deadline:
+                break
+            await asyncio.sleep(.05)
+        if not app.state.greeting_claimed and native_control_ready() and not active_sessions:
+            greeting = {'id': 'startup', 'message': '你好，我是夏鱼洛。很高兴见到你。'}
+            app.state.startup_greeting = greeting
+            if speech is None:
+                app.state.greeting_audio = {'phase': 'unavailable', 'message': '启动朗读服务尚未就绪。'}
+            else:
+                current = speech.status()
+                if not current['enabled']:
+                    app.state.greeting_audio = {'phase': 'muted', 'message': '启动问候仅显示文字，回复朗读已关闭。'}
+                elif not current['available']:
+                    app.state.greeting_audio = {'phase': 'unavailable', 'message': current.get('reason') or
+                                                '启动朗读服务尚未就绪，可在声音设置试听。'}
+                elif current['speaking'] or current['phase'] == 'queued':
+                    app.state.greeting_audio = {'phase': 'cancelled', 'message': ''}
+                else:
+                    try:
+                        ticket = speech.say(greeting['message'], source='greeting', expected_generation=current['generation'])
+                        app.state.greeting_audio = {'phase': 'queued', 'message': ''}
+                        async with asyncio.timeout(14):
+                            while not ticket.done.is_set() and native_control_ready():
+                                await asyncio.sleep(.05)
+                        if ticket.cancelled or not ticket.done.is_set():
+                            app.state.greeting_audio = {'phase': 'cancelled', 'message': ''}
+                            speech.stop('greeting')
+                        elif ticket.error:
+                            app.state.greeting_audio = {'phase': 'error', 'message': ticket.error}
+                        else:
+                            app.state.greeting_audio = {'phase': 'played', 'message': ''}
+                    except TimeoutError:
+                        speech.stop('greeting')
+                        app.state.greeting_audio = {'phase': 'error', 'message': '启动问候播放超时，可在声音设置重新试听。'}
+                    except ValueError as error:
+                        app.state.greeting_audio = {'phase': 'error', 'message': str(error)}
+                    except Exception:
+                        app.state.greeting_audio = {'phase': 'error', 'message': '启动问候未能播放，可在声音设置重新试听。'}
+        else:
+            app.state.greeting_audio = {'phase': 'cancelled', 'message': ''}
+        if native_control_ready() and app.state.voice is not None:
+            await asyncio.to_thread(app.state.voice.app_opened)
+
     async def run_autonomy_scheduler():
         while True:
+            if app.state.native_startup_requested and app.state.native_startup_task is None and native_control_ready():
+                app.state.native_startup_task = asyncio.create_task(begin_native_startup())
             app.state.companion.tick()
             if app.state.autonomy.enabled and decision_ready():
                 context = proactive.context()
@@ -489,6 +561,8 @@ def create_app(settings=None, *, memory=None, transport=None):
         active_sessions.add(session_id)
         app.state.greeting_claimed = True
         try:
+            if app.state.greeting_audio['phase'] == 'queued' and app.state.speech is not None:
+                app.state.speech.stop('greeting')
             app.state.visual_request_generation += 1
             await app.state.visual_loop.interrupt_and_wait()
             await interrupt_autonomy('本机新指令优先')
@@ -729,30 +803,16 @@ def create_app(settings=None, *, memory=None, transport=None):
         local_attention(request)
         if app.state.greeting_claimed:
             return {"greeting": None, "pending": False}
-        if not app.state.native_window_open:
-            return {"greeting": None, "pending": app.state.presentation == "desktop"}
-        speech = app.state.speech
-        if speech is not None:
-            state = speech.status()
-            if state.get("enabled") and state.get("phase") == "starting":
-                if app.state.greeting_wait_started is None:
-                    app.state.greeting_wait_started = time.monotonic()
-                if time.monotonic() - app.state.greeting_wait_started < 5:
-                    return {"greeting": None, "pending": True}
-        # A delayed renderer must not interrupt a question already being answered.
-        app.state.greeting_claimed = True
-        if active_sessions or app.state.updating:
-            return {"greeting": None, "pending": False}
-        greeting = {"id": "startup", "message": "你好，我是夏鱼洛。很高兴见到你。"}
-        if speech is not None:
-            state = speech.status()
-            if state.get("enabled") and state.get("available") and not state.get("speaking"):
-                try:
-                    await asyncio.to_thread(speech.say, greeting["message"], source="greeting",
-                                            expected_generation=state["generation"])
-                except Exception:
-                    pass  # Greeting text remains usable when local audio is unavailable.
-        return {"greeting": greeting, "pending": False}
+        if app.state.startup_greeting is not None:
+            app.state.greeting_claimed = True
+            return {"greeting": app.state.startup_greeting, "pending": False}
+        return {"greeting": None, "pending": app.state.presentation == 'desktop'
+                and app.state.greeting_audio['phase'] == 'waiting' and not app.state.updating}
+
+    @app.get('/api/greeting', dependencies=auth)
+    async def startup_greeting_status(request: Request):
+        local_attention(request)
+        return app.state.greeting_audio
 
     def local_speech(request):
         if voice_owner(request).startswith("phone:"):
@@ -771,7 +831,7 @@ def create_app(settings=None, *, memory=None, transport=None):
                     "voice_id": None, "voices": [], "truncated": False,
                     "message": "仅原生 Windows App 提供电脑系统朗读。",
                     "reason": "文字朗读无需麦克风；请使用含语音依赖的 Windows 安装版。"}
-        return app.state.speech.status()
+        return {**app.state.speech.status(), 'startup_greeting': app.state.greeting_audio}
 
     @app.post("/api/speech", dependencies=auth)
     async def configure_speech(body: SpeechRequest, request: Request):
@@ -796,6 +856,24 @@ def create_app(settings=None, *, memory=None, transport=None):
     async def speech_voices(request: Request):
         speech = local_speech(request)
         return {'items': speech.voices()}
+
+    @app.get('/api/speech/outputs', dependencies=auth)
+    async def speech_outputs(request: Request):
+        speech = local_speech(request)
+        try:
+            return await asyncio.to_thread(speech.outputs)
+        except ValueError as error:
+            raise HTTPException(409, str(error)) from error
+
+    @app.post('/api/speech/output', dependencies=auth)
+    async def configure_speech_output(body: SpeechOutputRequest, request: Request):
+        speech = local_speech(request)
+        if not native_control_ready():
+            raise HTTPException(409, '请在 Windows App 选择音频输出。')
+        try:
+            return await asyncio.to_thread(speech.configure_output, body.device)
+        except ValueError as error:
+            raise HTTPException(409, str(error)) from error
 
     def control_owner(request):
         if voice_owner(request).startswith('phone:'):

@@ -47,7 +47,7 @@ def output(monkeypatch):
     speaker = Output()
     audio = SimpleNamespace(PortAudioError=type('PortAudioError', (Exception,), {}))
     monkeypatch.setitem(sys.modules, 'sounddevice', audio)
-    monkeypatch.setattr(azure_speech, 'open_output', lambda sd, rate: PcmOutput(speaker, '测试耳机', rate, 1, 'float32'))
+    monkeypatch.setattr(azure_speech, 'open_output', lambda sd, rate, device: PcmOutput(speaker, '测试耳机', rate, 1, 'float32'))
     return speaker
 
 

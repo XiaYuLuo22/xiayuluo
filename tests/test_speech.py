@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from assistant.character_voice import CHARACTER_VOICE_ID, CharacterVoice
+from assistant.character_voice import CHARACTER_VOICE_ID, CharacterVoice, open_output
 from assistant.speech import NativeSpeech, speech_text
 
 
@@ -178,7 +178,12 @@ def test_missing_or_failed_system_voice_reports_reason_without_affecting_text(tm
 def test_bundled_character_voice_works_without_system_chinese_audio(tmp_path, monkeypatch):
     asset = tmp_path / 'model.onnx'
     asset.touch()
-    driver = Driver()
+    class CharacterFixture(Driver):
+        def speak(self, text, cancelled, *, output_id, begin_output):
+            if begin_output():
+                return super().speak(text, cancelled)
+
+    driver = CharacterFixture()
     driver.preferences = lambda *_: None
 
     def no_system():
@@ -200,19 +205,29 @@ def test_bundled_character_voice_works_without_system_chinese_audio(tmp_path, mo
         speaker.close()
 
 
+def windows_audio(**hooks):
+    devices = [
+        {'name': '系统映射器', 'hostapi': 0, 'default_samplerate': 44100, 'max_output_channels': 2},
+        {'name': '测试耳机', 'hostapi': 1, 'default_samplerate': 48000, 'max_output_channels': 2},
+    ]
+    return SimpleNamespace(query_devices=lambda: devices,
+        query_hostapis=lambda: [{'name': 'MME', 'default_output_device': 0}, {'name': 'Windows WASAPI', 'default_output_device': 1}],
+        default=SimpleNamespace(device=(-1, 0)), PortAudioError=RuntimeError, **hooks)
+
+
 def test_character_playback_uses_device_format_and_aborts_on_stop(monkeypatch):
     sent, calls = [], []
 
     def check_output(**options):
+        assert options['device'] == 1
         if (options['samplerate'], options['channels'], options['dtype']) != (48000, 2, 'int16'):
             raise RuntimeError('unsupported device rate')
 
     stream = SimpleNamespace(start=lambda: calls.append('start'), abort=lambda: calls.append('abort'),
                              stop=lambda: calls.append('stop'), close=lambda: calls.append('close'),
                              write=sent.append)
-    monkeypatch.setitem(sys.modules, 'sounddevice', SimpleNamespace(
-        query_devices=lambda **_: {'name': '测试耳机', 'default_samplerate': 48000}, check_output_settings=check_output,
-        RawOutputStream=lambda **_: stream, PortAudioError=RuntimeError))
+    monkeypatch.setitem(sys.modules, 'sounddevice', windows_audio(check_output_settings=check_output,
+                                                                 RawOutputStream=lambda **_: stream))
     voice = CharacterVoice.__new__(CharacterVoice)
     voice.sample_rate = 44100
     voice.render = lambda _: np.full(44100, .2, dtype=np.float32)
@@ -226,6 +241,69 @@ def test_character_playback_uses_device_format_and_aborts_on_stop(monkeypatch):
     output = voice.speak('你好。', lambda: False)
     assert calls == ['start', 'stop', 'close']
     assert output == {'device': '测试耳机', 'sample_rate': 48000, 'channels': 2, 'frames': 48000}
+
+
+def test_explicit_audio_endpoint_is_saved_and_missing_device_does_not_fall_back(tmp_path, monkeypatch):
+    stream = SimpleNamespace(start=lambda: None, stop=lambda: None, close=lambda: None)
+    opened = []
+    sd = windows_audio(check_output_settings=lambda **_: None,
+                       RawOutputStream=lambda **options: opened.append(options['device']) or stream)
+    monkeypatch.setitem(sys.modules, 'sounddevice', sd)
+    speaker = NativeSpeech(tmp_path, platform='win32', driver_factory=Driver)
+    try:
+        assert speaker.ready.wait(3)
+        selected = speaker.outputs()['items'][0]['id']
+        assert speaker.outputs()['items'][1]['default']
+        assert speaker.configure_output(selected)['output_id'] == selected
+        with pytest.raises(ValueError, match='不可用'):
+            speaker.configure_output('c' * 24)
+        output = open_output(sd, 24000, selected)
+        assert output.device == '系统映射器' and opened == [0]
+        output.close(False)
+        sd.query_devices = lambda: []
+        with pytest.raises(ValueError, match='不可用'):
+            open_output(sd, 24000, selected)
+        assert opened == [0]
+    finally:
+        speaker.close()
+    resumed = NativeSpeech(tmp_path, platform='win32', driver_factory=Driver)
+    try:
+        assert resumed.ready.wait(3)
+        assert resumed.outputs()['selected'] == selected
+    finally:
+        resumed.close()
+
+
+def test_companion_can_speak_at_idle_and_yields_if_speech_begins_during_synthesis(tmp_path):
+    started, proceed = Event(), Event()
+    can_play = True
+
+    class Deferred(Driver):
+        def speak_output(self, text, cancelled, output_id, begin_output):
+            started.set()
+            assert proceed.wait(3)
+            if begin_output():
+                self.speak(text, cancelled)
+
+    driver = Deferred()
+    speaker = NativeSpeech(tmp_path, driver_factory=lambda: driver)
+    activity = []
+    speaker.set_activity_callback(activity.append)
+    try:
+        assert speaker.ready.wait(3)
+        speaker.block_background(True)
+        first = speaker.say('正在合成的陪伴。', source='companion', play_when=lambda: can_play)
+        assert started.wait(3) and activity == []
+        can_play = False
+        proceed.set()
+        assert first.done.wait(3) and first.cancelled and activity == [] and driver.started.empty()
+        can_play = True
+        second = speaker.say('空闲时的陪伴。', source='companion', play_when=lambda: can_play)
+        assert second.done.wait(3) and not second.cancelled
+        assert driver.started.get(timeout=1) == '空闲时的陪伴。' and activity == [True, False]
+    finally:
+        proceed.set()
+        speaker.close()
 
 
 def test_muted_volume_has_an_explanation_and_preview_does_not_enable_auto_speech(tmp_path):

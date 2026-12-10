@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import socket
 import sys
+from threading import Event
 from types import SimpleNamespace
 
 import httpx
@@ -145,20 +146,35 @@ def test_mobile_mode_uses_configured_loopback_port(tmp_path):
         service.stop()
 
 
-def test_window_shown_dispatches_autostart_but_not_after_shutdown(tmp_path):
+def test_window_shown_speaks_before_opening_the_microphone_without_renderer_requests(tmp_path):
     service = LocalService(Settings(data_dir=str(tmp_path), voice_autostart=False))
+    greeting_queued, greeting_done, microphone_opened = Event(), Event(), Event()
     calls = []
     try:
         service.start()
         assert service.app.state.voice.autostart is False
         assert not service.app.state.voice.status()['running']
-        service.app.state.voice.app_opened = lambda: calls.append('window-open')
+        service.app.state.voice.app_opened = lambda: microphone_opened.set()
+
+        def say(text, *, source, expected_generation):
+            calls.append((text, source, expected_generation))
+            greeting_queued.set()
+            return SimpleNamespace(done=greeting_done, cancelled=False, error='')
+
+        service.app.state.speech.status = lambda: {'enabled': True, 'available': True,
+            'phase': 'idle', 'speaking': False, 'generation': 0}
+        service.app.state.speech.say = say
         service.on_window_shown()
-        assert calls == ['window-open']
+        assert greeting_queued.wait(3) and not microphone_opened.is_set()
+        greeting_done.set()
+        assert microphone_opened.wait(3)
+        assert service.app.state.greeting_audio['phase'] == 'played'
+        service.on_window_shown()
         service.stop()
         service.on_window_shown()
-        assert calls == ['window-open']
+        assert calls == [('你好，我是夏鱼洛。很高兴见到你。', 'greeting', 0)]
     finally:
+        greeting_done.set()
         service.stop()
 
 

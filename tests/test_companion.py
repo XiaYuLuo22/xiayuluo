@@ -6,6 +6,18 @@ from types import SimpleNamespace
 import pytest
 
 from assistant.companion import Companion, PetPreferences
+
+
+def test_size_only_profiles_keep_companionship_enabled_and_saved_choice_survives_restart(tmp_path):
+    path = tmp_path / 'desktop-pet.json'
+    path.write_text(json.dumps({'size': 'small'}), encoding='utf-8')
+    preferences = PetPreferences(tmp_path)
+    assert preferences.companion and preferences.size == 'small'
+    preferences.save(companion=False)
+    restored = PetPreferences(tmp_path)
+    assert not restored.companion
+    restored.save(companion=True)
+    assert PetPreferences(tmp_path).companion
 from assistant.memory import MemoryStore
 from assistant.pet_region import validate_runs
 

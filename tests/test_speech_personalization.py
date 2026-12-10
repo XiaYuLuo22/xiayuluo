@@ -253,7 +253,7 @@ def test_preference_driver_failure_is_sanitized_and_releases_asr_gate(tmp_path):
         ticket = output.say('设备失败不应影响文字。')
         assert ticket.done.wait(3)
         assert '系统朗读失败' in ticket.error and 'private-device' not in str(output.status())
-        assert driver.started.empty() and gate == [True, False]
+        assert driver.started.empty() and gate == []
         assert not output.status()['speaking']
     finally:
         output.close()

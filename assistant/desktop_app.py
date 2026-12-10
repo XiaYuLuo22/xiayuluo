@@ -163,11 +163,10 @@ class LocalService:
 
     def on_window_shown(self):
         with self.stop_lock:
-            if not self.stopped:
+            if not self.stopped and not self.app.state.native_window_open:
                 self.app.state.native_window_open = True
                 acknowledge_update_health()
-                if self.app.state.voice:
-                    self.app.state.voice.app_opened()
+                self.app.state.native_startup_requested = True
 
     def stop(self):
         with self.stop_lock:

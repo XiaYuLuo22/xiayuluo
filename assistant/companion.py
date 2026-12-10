@@ -28,9 +28,9 @@ class PetPreferences:
             if len(raw) > 4096:
                 raise ValueError('Invalid desktop pet settings')
             data = json.loads(raw)
-            if not isinstance(data, dict) or data.get('size') not in PET_SIZES or type(data.get('companion')) is not bool:
+            if not isinstance(data, dict) or data.get('size') not in PET_SIZES or type(data.get('companion', True)) is not bool:
                 raise ValueError('Invalid desktop pet settings')
-            self.size, self.companion = data['size'], data['companion']
+            self.size, self.companion = data['size'], data.get('companion', True)
         except FileNotFoundError:
             pass
         except (OSError, ValueError, TypeError):
