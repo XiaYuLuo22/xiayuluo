@@ -42,7 +42,7 @@ export function syncPetRegion(artwork) {
   context.clearRect(0, 0, width, height);
   context.drawImage(actor, 0, 0);
   const bubbles = document.querySelectorAll('.room-shortcuts button, #desktop-pet-toggle, #pet-reaction, #pet-utterance, '
-    + '#room-transcription, .room-stop-actions button, #room-task-count, #toast, .room-shortcuts button > span:not(.room-shortcut-icon), #desktop-pet-label');
+    + '#room-transcription, #room-speech-issue, .room-stop-actions button, #room-task-count, #toast, .room-shortcuts button > span:not(.room-shortcut-icon), #desktop-pet-label');
   for (const bubble of bubbles) {
     const bounds = bubble.getBoundingClientRect();
     if (!bounds.width || !bounds.height || Number(getComputedStyle(bubble).opacity) <= .1

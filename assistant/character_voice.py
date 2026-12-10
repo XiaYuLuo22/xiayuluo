@@ -8,6 +8,10 @@ CHARACTER_VOICE_DIR = Path(__file__).resolve().with_name('character-voice-model'
 CHARACTER_VOICE_NAME = '夏鱼洛 · 清亮普通话'
 
 
+class PlaybackError(ValueError):
+    """An audio output error safe to show in the app."""
+
+
 class CharacterVoice:
     def __init__(self, directory=CHARACTER_VOICE_DIR):
         import sherpa_onnx
@@ -49,7 +53,8 @@ class CharacterVoice:
         import sounddevice as sd
         import soxr
 
-        stream = None
+        output = None
+        completed = False
         try:
             for sentence in re.findall(r'[^。！？!?；;]{1,48}[。！？!?；;]*', text):
                 if cancelled():
@@ -61,52 +66,83 @@ class CharacterVoice:
                     return
                 if samples.size == 0:
                     continue
-                if stream is None:
-                    stream, rate, channels = _open_output(sd, self.sample_rate)
-                if rate != self.sample_rate:
-                    samples = soxr.resample(samples, self.sample_rate, rate, quality='LQ')
-                _write_output(stream, samples, rate, channels, cancelled)
-            if stream is None and not cancelled():
-                raise ValueError('离线声音没有生成可播放的音频。')
+                if output is None:
+                    output = open_output(sd, self.sample_rate)
+                if output.rate != self.sample_rate:
+                    samples = soxr.resample(samples, self.sample_rate, output.rate, quality='LQ')
+                output.write(samples, cancelled)
+            if cancelled():
+                return
+            if output is None:
+                raise PlaybackError('离线声音没有生成可播放的音频。')
+            result = output.result()
+            completed = True
+            return result
         finally:
-            if stream is not None:
-                _close_output(stream, cancelled())
+            if output is not None:
+                output.close(cancelled() or not completed)
 
 
-def _open_output(sd, sample_rate):
-    default = round(sd.query_devices(kind='output')['default_samplerate'])
+def open_output(sd, sample_rate):
+    try:
+        device = sd.query_devices(kind='output')
+    except (sd.PortAudioError, ValueError) as error:
+        raise PlaybackError('Windows 没有可用的默认音频输出，请在系统声音设置选择扬声器或耳机。') from error
+    name = str(device.get('name') or 'Windows 默认音频输出')[:200]
+    default = round(device['default_samplerate'])
     for rate in dict.fromkeys((sample_rate, default)):
         for channels in (1, 2):
-            options = {'samplerate': rate, 'channels': channels, 'dtype': 'float32'}
-            try:
-                sd.check_output_settings(**options)
-                stream = sd.RawOutputStream(**options, latency='low', blocksize=0)
+            for dtype in ('float32', 'int16'):
+                options = {'device': device.get('index'), 'samplerate': rate, 'channels': channels, 'dtype': dtype}
                 try:
-                    stream.start()
-                except BaseException:
-                    stream.close()
-                    raise
-                return stream, rate, channels
-            except sd.PortAudioError:
-                continue
-    raise ValueError('Windows 当前的默认输出设备无法播放声音。')
+                    sd.check_output_settings(**options)
+                    stream = sd.RawOutputStream(**options, blocksize=0)
+                    try:
+                        stream.start()
+                    except BaseException:
+                        stream.close()
+                        raise
+                    return PcmOutput(stream, name, rate, channels, dtype)
+                except sd.PortAudioError:
+                    continue
+    raise PlaybackError(f'无法打开 Windows 音频输出「{name}」，请检查连接和系统声音设置。')
 
 
-def _write_output(stream, samples, rate, channels, cancelled):
-    if channels == 2:
-        samples = samples.repeat(2)
-    block = max(1, rate // 40) * channels
-    for offset in range(0, len(samples), block):
-        if cancelled():
-            return
-        stream.write(samples[offset:offset + block].astype('<f4', copy=False).tobytes())
+class PcmOutput:
+    def __init__(self, stream, device, rate, channels, dtype):
+        self.stream, self.device, self.rate, self.channels = stream, device, rate, channels
+        self.dtype = dtype
+        self.frames = 0
+        self.has_signal = False
 
+    def write(self, samples, cancelled):
+        import numpy as np
 
-def _close_output(stream, aborted):
-    try:
-        if aborted:
-            stream.abort()
+        if self.dtype == 'int16':
+            samples = np.rint(np.clip(samples, -1, 32767 / 32768) * 32768).astype('<i2')
         else:
-            stream.stop()
-    finally:
-        stream.close()
+            samples = samples.astype('<f4', copy=False)
+        if self.channels == 2:
+            samples = samples.repeat(2)
+        block = max(1, self.rate // 40) * self.channels
+        for offset in range(0, len(samples), block):
+            if cancelled():
+                return
+            chunk = samples[offset:offset + block]
+            self.stream.write(chunk.tobytes())
+            self.frames += len(chunk) // self.channels
+            self.has_signal = self.has_signal or bool(np.any(chunk))
+
+    def result(self):
+        if not self.has_signal:
+            raise PlaybackError('声音合成没有产生可听的音频。')
+        return {'device': self.device, 'sample_rate': self.rate, 'channels': self.channels, 'frames': self.frames}
+
+    def close(self, aborted):
+        try:
+            if aborted:
+                self.stream.abort()
+            else:
+                self.stream.stop()
+        finally:
+            self.stream.close()

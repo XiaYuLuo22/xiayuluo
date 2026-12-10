@@ -21,7 +21,8 @@ import httpx
 
 WAKE_NAMES = ("夏鱼洛", "夏雨洛", "夏雨落", "下雨落")
 STOP_WORDS = {"停止对话", "结束对话", "退出语音", "停止监听"}
-VOICE_ENDPOINT_MS = 700
+VOICE_ENDPOINT_MS = 1800
+VOICE_ENDPOINT_OPTIONS = (1200, VOICE_ENDPOINT_MS, 3000)
 MIC_LEVELS = {'sensitive': -52, 'headset': -42, 'strict': -34}
 
 
@@ -105,6 +106,7 @@ class DesktopVoice:
         self.input_path = Path(data_dir) / 'voice-input.json' if data_dir is not None else None
         self.input_id = None
         self.sensitivity = 'headset'
+        self.endpoint_ms = VOICE_ENDPOINT_MS
         self.input_error = ''
         self.diagnostic = False
         self.capture = {}
@@ -115,6 +117,7 @@ class DesktopVoice:
         self._sensevoice_result = None
         self.reply_timing = {}
         self.reply_audio = ''
+        self.reply_audio_error = False
         self.reply_error = ''
         self._load_input()
         self.autostart = autostart
@@ -139,14 +142,16 @@ class DesktopVoice:
             if self.input_path.stat().st_size > 1024:
                 raise ValueError('oversize')
             config = json.loads(self.input_path.read_text(encoding='utf-8'))
-            self.input_id = config['device']
-            if self.input_id is not None and (not isinstance(self.input_id, str)
-                                              or not re.fullmatch(r'[a-f0-9]{24}', self.input_id)):
+            device = config['device']
+            if device is not None and (not isinstance(device, str) or not re.fullmatch(r'[a-f0-9]{24}', device)):
                 raise ValueError('invalid device')
             sensitivity = config.get('sensitivity', 'headset')
             if sensitivity not in MIC_LEVELS:
                 raise ValueError('invalid sensitivity')
-            self.sensitivity = sensitivity
+            endpoint = config.get('endpoint_ms', VOICE_ENDPOINT_MS)
+            if type(endpoint) is not int or endpoint not in VOICE_ENDPOINT_OPTIONS:
+                raise ValueError('invalid endpoint')
+            self.input_id, self.sensitivity, self.endpoint_ms = device, sensitivity, endpoint
         except (OSError, ValueError, KeyError, TypeError):
             self.input_id = None
             self.input_error = '麦克风设置无法读取，请重新选择输入设备。'
@@ -160,17 +165,21 @@ class DesktopVoice:
         counts = {}
         for device in devices:
             counts[device.id] = counts.get(device.id, 0) + 1
-        return {'selected': self.input_id, 'sensitivity': self.sensitivity, 'warning': self.input_error, 'devices': [
+        return {'selected': self.input_id, 'sensitivity': self.sensitivity, 'endpoint_ms': self.endpoint_ms,
+                'warning': self.input_error, 'devices': [
             {**device.public(), 'default': device.index == default, 'selectable': counts[device.id] == 1}
             for device in devices]}
 
-    def select_input(self, device_id, *, sensitivity=None):
+    def select_input(self, device_id, *, sensitivity=None, endpoint_ms=None):
         with self.lock:
             if self.thread and self.thread.is_alive():
                 raise ValueError('请先停止监听，再调整麦克风。')
             sensitivity = self.sensitivity if sensitivity is None else sensitivity
             if sensitivity not in MIC_LEVELS:
                 raise ValueError('收音灵敏度无效。')
+            endpoint_ms = self.endpoint_ms if endpoint_ms is None else endpoint_ms
+            if type(endpoint_ms) is not int or endpoint_ms not in VOICE_ENDPOINT_OPTIONS:
+                raise ValueError('请选择可用的说完等待时间。')
             if device_id is not None and not any(device['id'] == device_id and device['selectable']
                                                  for device in self.inputs()['devices']):
                 raise ValueError('该麦克风不存在或名称重复，请刷新列表后重新选择。')
@@ -180,7 +189,7 @@ class DesktopVoice:
                     with NamedTemporaryFile(mode='w', encoding='utf-8', dir=self.input_path.parent,
                                             prefix='.voice-input-', delete=False) as output:
                         temporary = Path(output.name)
-                        json.dump({'device': device_id, 'sensitivity': sensitivity}, output)
+                        json.dump({'device': device_id, 'sensitivity': sensitivity, 'endpoint_ms': endpoint_ms}, output)
                     temporary.replace(self.input_path)
                 except OSError as error:
                     raise ValueError('无法保存麦克风设置。') from error
@@ -189,6 +198,7 @@ class DesktopVoice:
                         temporary.unlink(missing_ok=True)
             self.input_id = device_id
             self.sensitivity = sensitivity
+            self.endpoint_ms = endpoint_ms
             self.input_error = ''
             return {'selected': self.input_id}
 
@@ -228,19 +238,23 @@ class DesktopVoice:
             return
         if self.speech is None:
             self.reply_audio = '文字已回复。本机朗读尚未就绪。'
+            self.reply_audio_error = True
             return
         try:
             options = {'expected_generation': generation} if generation is not None else {}
             ticket = self.speech.say(text, source='voice', **options)
         except ValueError as error:
             self.reply_audio = '文字已回复。' + str(error)
+            self.reply_audio_error = True
             return
         self.phase, self.message = 'speaking', '正在朗读，暂停识别以避免回声。'
         while not ticket.done.wait(.03):
             if self.stop_event.is_set():
                 self.speech.stop(source='voice')
                 return
-        self.reply_audio = ticket.error or ('朗读已停止。' if ticket.cancelled else '已朗读回复。')
+        self.reply_audio_error = bool(ticket.error)
+        self.reply_audio = ('文字已回复。' + ticket.error if ticket.error else
+                            '朗读已停止。' if ticket.cancelled else '已朗读回复。')
 
     def available(self):
         if self.platform != "win32":
@@ -259,8 +273,9 @@ class DesktopVoice:
                 "autostart": self.autostart, "autostart_attempted": self.autostart_attempted,
                 "diagnostic": self.diagnostic, "engine": self.engine, "engine_note": self.engine_note,
                 "capture": dict(self.capture), "min_level_dbfs": MIC_LEVELS[self.sensitivity],
-                "endpoint_ms": VOICE_ENDPOINT_MS, "startup_timing": dict(self.startup_timing),
-                "reply_timing": dict(self.reply_timing), "reply_audio": self.reply_audio, "reply_error": self.reply_error}
+                "endpoint_ms": self.endpoint_ms, "startup_timing": dict(self.startup_timing),
+                "reply_timing": dict(self.reply_timing), "reply_audio": self.reply_audio,
+                "reply_audio_error": self.reply_audio_error, "reply_error": self.reply_error}
 
     def app_opened(self):
         """Called by the native window, never by headless service/UI polling."""
@@ -293,6 +308,7 @@ class DesktopVoice:
             self._start_requested = time.monotonic()
             self.reply_timing = {}
             self.reply_audio = ''
+            self.reply_audio_error = False
             self.reply_error = ''
             if self.speech is not None:
                 self.speech.block_background(True)
@@ -515,6 +531,7 @@ class DesktopVoice:
                 self.capture['level_dbfs'] = None
                 self.reply_timing = {}
                 self.reply_audio = ''
+                self.reply_audio_error = False
                 self.reply_error = ''
                 generation_at_question = self.speech.status()['generation'] if self.speech is not None else None
                 self.phase, self.message = 'thinking', '已完成转写，正在发送这句话。'
@@ -556,7 +573,7 @@ class DesktopVoice:
                 self._vosk_model = vosk.Model(str(self.model))
             self.engine, self.engine_note = 'vosk', ''
             phrase = VoskPhrase(vosk.KaldiRecognizer(self._vosk_model, ASR_RATE),
-                                min_level=MIC_LEVELS[self.sensitivity], endpoint_ms=VOICE_ENDPOINT_MS)
+                                min_level=MIC_LEVELS[self.sensitivity], endpoint_ms=self.endpoint_ms)
             self.startup_timing.update(vosk_ready_ms=round((time.monotonic() - started) * 1000), vosk_cached=cached)
             if self.stop_event.is_set():
                 return

@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from assistant.voice import DesktopVoice, MIC_LEVELS, VOICE_ENDPOINT_MS
-from assistant.voice_audio import FRAME_BYTES, InputDevice, MicrophoneError, PcmFrames, VoskPhrase, level_dbfs, open_input
+from assistant.voice_audio import FRAME_BYTES, FRAME_MS, InputDevice, MicrophoneError, PcmFrames, VoskPhrase, level_dbfs, open_input
 
 
 class PortAudioError(Exception):
@@ -84,7 +84,7 @@ def test_phrase_keeps_early_onset_shows_partial_and_joins_short_pause():
     assert phrase.partial == '' and len(resets) == 2
 
 
-def test_headset_profile_filters_quiet_speech_and_replies_after_a_short_pause():
+def test_headset_profile_filters_quiet_speech_and_waits_for_a_natural_pause():
     far = np.full(FRAME_BYTES // 2, 52, dtype='<i2').tobytes()
     near = np.full(FRAME_BYTES // 2, 6200, dtype='<i2').tobytes()
     recognizer = SimpleNamespace(Reset=lambda: None, AcceptWaveform=lambda _: False,
@@ -93,8 +93,9 @@ def test_headset_profile_filters_quiet_speech_and_replies_after_a_short_pause():
                         endpoint_ms=VOICE_ENDPOINT_MS)
     assert all(phrase.feed(far) is None for _ in range(150))
     assert phrase.duration == 0
-    assert all(phrase.feed(frame) is None for frame in [near] * 10 + [far] * 30 + [near] * 10)
-    assert all(phrase.feed(far) is None for _ in range(34))
+    # A 1.4-second pause between clauses used to submit the first clause.
+    assert all(phrase.feed(frame) is None for frame in [near] * 10 + [far] * 70 + [near] * 10)
+    assert all(phrase.feed(far) is None for _ in range(VOICE_ENDPOINT_MS // FRAME_MS - 1))
     assert phrase.feed(far) == '已经说完'
 
 
@@ -139,16 +140,21 @@ def test_microphone_selection_is_persistent_and_busy_selection_is_rejected(tmp_p
     path.write_text(json.dumps({'device': microphone}), encoding='utf-8')
     voice = DesktopVoice('http://localhost', 'fixture', data_dir=tmp_path)
     assert voice.input_id == microphone and voice.sensitivity == 'headset'
+    assert voice.status()['endpoint_ms'] == 1800
     monkeypatch.setattr(voice, 'inputs', lambda: {'devices': [{'id': microphone, 'selectable': True}]})
-    assert voice.select_input(microphone, sensitivity='strict') == {'selected': microphone}
-    assert json.loads(path.read_text()) == {'device': microphone, 'sensitivity': 'strict'}
+    assert voice.select_input(microphone, sensitivity='strict', endpoint_ms=3000) == {'selected': microphone}
+    expected = {'device': microphone, 'sensitivity': 'strict', 'endpoint_ms': 3000}
+    assert json.loads(path.read_text()) == expected
     reopened = DesktopVoice('http://localhost', 'fixture', data_dir=tmp_path)
     assert reopened.input_id == microphone
     assert reopened.status()['min_level_dbfs'] == MIC_LEVELS['strict']
+    assert reopened.status()['endpoint_ms'] == 3000
+    with pytest.raises(ValueError, match='等待时间'):
+        voice.select_input(microphone, endpoint_ms=0)
     voice.thread = SimpleNamespace(is_alive=lambda: True)
     with pytest.raises(ValueError, match='先停止监听'):
         voice.select_input(None)
-    assert json.loads(path.read_text()) == {'device': microphone, 'sensitivity': 'strict'}
+    assert json.loads(path.read_text()) == expected
 
 
 def test_local_diagnosis_keeps_transcript_and_meter_without_dispatch(monkeypatch):

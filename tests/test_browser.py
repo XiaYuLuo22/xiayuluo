@@ -548,24 +548,28 @@ def test_browser_desktop_microphone_selection_and_live_diagnostics(page, browser
 
     class Voice:
         selected, running, sensitivity = None, False, 'headset'
+        endpoint_ms = 1800
 
         def inputs(self):
-            return {'selected': self.selected, 'sensitivity': self.sensitivity, 'devices': [microphone]}
+            return {'selected': self.selected, 'sensitivity': self.sensitivity, 'endpoint_ms': self.endpoint_ms,
+                    'devices': [microphone]}
 
-        def select_input(self, device, *, sensitivity=None):
+        def select_input(self, device, *, sensitivity=None, endpoint_ms=None):
             self.selected = device
             self.sensitivity = sensitivity
+            self.endpoint_ms = endpoint_ms
             return {'selected': self.selected}
 
         def status(self):
             capture = {'device': {**microphone, 'sample_rate': 48000, 'channels': 2}, 'frames': 120,
                        'level_dbfs': -23.4, 'peak_dbfs': -10.2, 'partial': '夏鱼', 'last_text': '上一次的转写'}
-            return {'available': True, 'running': self.running, 'min_level_dbfs': -34, 'endpoint_ms': 700,
+            return {'available': True, 'running': self.running, 'min_level_dbfs': -34, 'endpoint_ms': self.endpoint_ms,
                     'capture': capture if self.running else {}, 'message': '检测中' if self.running else '待机'}
 
         def start(self, *, diagnostic):
             assert diagnostic and self.selected == microphone['id']
             assert self.sensitivity == 'strict'
+            assert self.endpoint_ms == 3000
             self.running = True
             return self.status()
 
@@ -591,10 +595,12 @@ def test_browser_desktop_microphone_selection_and_live_diagnostics(page, browser
     playwright_api.expect(page.locator('#voice-input')).to_be_enabled()
     page.locator('#voice-sensitivity').select_option('strict')
     playwright_api.expect(page.locator('#voice-sensitivity')).to_be_enabled()
+    page.locator('#voice-endpoint').select_option('3000')
+    playwright_api.expect(page.locator('#voice-endpoint')).to_be_enabled()
     page.locator('#voice-diagnose').click()
     playwright_api.expect(page.locator('#voice-active-input')).to_contain_text('48000 Hz / 2 声道')
     playwright_api.expect(page.locator('#voice-level')).to_have_text('-23.4 dBFS')
-    playwright_api.expect(page.locator('#voice-threshold')).to_contain_text('-34 dBFS')
+    playwright_api.expect(page.locator('#voice-threshold')).to_have_text('-34 dBFS · 句尾等待约 3.0 秒')
     playwright_api.expect(page.locator('#voice-partial')).to_have_text('夏鱼')
     playwright_api.expect(page.locator('#voice-input')).to_be_disabled()
     page.locator('#voice-stop').click()
@@ -1233,6 +1239,28 @@ def test_reply_speech_automatically_reads_new_answer_without_microphone_and_not_
     playwright_api.expect(page.locator('#reply-speech')).to_have_text('朗读：开')
     playwright_api.expect(page.locator('#messages')).to_contain_text('你好，这是流式回复。')
     assert len(native.calls) == 1
+
+
+def test_desktop_room_shows_playback_failure_and_can_preview_without_auto_reading(browser_app):
+    from test_speech_api import SpeechStub
+
+    class Speech(SpeechStub):
+        def status(self):
+            return {**super().status(), 'output_error': 'Windows 没有可用的默认音频输出。'}
+
+    _, app = browser_app
+    native = Speech()
+    native.enabled = False
+    app.state.presentation = 'desktop'
+    app.state.native_window_open = True
+    app.state.greeting_claimed = True
+    app.state.speech = native
+    with browser_room(browser_app) as page:
+        playwright_api.expect(page.locator('#room-speech-issue')).to_have_text('Windows 没有可用的默认音频输出。')
+        page.get_by_role('button', name='试听声音').click()
+        playwright_api.expect(page.locator('#room-stop-speaking')).to_be_visible()
+        assert native.calls == [('你好，我是夏鱼洛。你说完，我就接着回答。', 'preview', 0)]
+        assert not native.enabled
 
 
 def test_reply_speech_stop_and_switch_are_independent_of_microphone(page, browser_app):

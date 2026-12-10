@@ -90,6 +90,7 @@ class DesktopVoiceRequest(VoiceRequest):
 class VoiceInputRequest(Payload):
     device: str | None = Field(pattern='^[a-f0-9]{24}$')
     sensitivity: Literal['sensitive', 'headset', 'strict'] | None = None
+    endpoint_ms: int | None = Field(default=None, strict=True)
 
 
 class VoiceTokenRequest(Payload):
@@ -141,9 +142,12 @@ class VisualLoopStartRequest(Payload):
     frequency_hz: int = Field(default=20, strict=True, ge=1, le=30)
 
 
-class SpeakRequest(Payload):
-    text: str = Field(min_length=1, max_length=100000)
+class SpeechPlaybackRequest(Payload):
     generation: int = Field(strict=True, ge=0)
+
+
+class SpeakRequest(SpeechPlaybackRequest):
+    text: str = Field(min_length=1, max_length=100000)
 
 
 def sse(event):
@@ -593,7 +597,8 @@ def create_app(settings=None, *, memory=None, transport=None):
         if not app.state.voice or app.state.updating:
             raise HTTPException(409, '当前不能更换麦克风。')
         try:
-            return app.state.voice.select_input(body.device, sensitivity=body.sensitivity)
+            options = {'endpoint_ms': body.endpoint_ms} if body.endpoint_ms is not None else {}
+            return app.state.voice.select_input(body.device, sensitivity=body.sensitivity, **options)
         except (ImportError, ValueError) as error:
             raise HTTPException(409, str(error) if isinstance(error, ValueError) else '麦克风诊断依赖不可用。') from error
 
@@ -909,19 +914,28 @@ def create_app(settings=None, *, memory=None, transport=None):
         except Exception as error:
             raise HTTPException(409, "停止朗读未确认，请关闭 App 或检查系统声音；文字聊天仍可继续。") from error
 
-    @app.post("/api/speech/speak", dependencies=auth)
-    async def speak_reply(body: SpeakRequest, request: Request):
-        speech = local_speech(request)
+    async def queue_speech(speech, text, generation, source):
         if app.state.updating:
             raise HTTPException(409, "更新期间不能开始朗读。")
         try:
-            await asyncio.to_thread(speech.say, body.text, source="chat", expected_generation=body.generation)
+            await asyncio.to_thread(speech.say, text, source=source, expected_generation=generation)
             app.state.proactive_audio_generation = None
             return speech.status()
         except ValueError as error:
             raise HTTPException(409, str(error)) from error
         except Exception as error:
             raise HTTPException(409, "系统朗读未能开始，文字回复不受影响，请检查本机中文声音。") from error
+
+    @app.post("/api/speech/speak", dependencies=auth)
+    async def speak_reply(body: SpeakRequest, request: Request):
+        return await queue_speech(local_speech(request), body.text, body.generation, 'chat')
+
+    @app.post('/api/speech/preview', dependencies=auth)
+    async def preview_speech(body: SpeechPlaybackRequest, request: Request):
+        speech = local_speech(request)
+        if not app.state.native_window_open:
+            raise HTTPException(409, '请在 Windows App 试听音色。')
+        return await queue_speech(speech, '你好，我是夏鱼洛。你说完，我就接着回答。', body.generation, 'preview')
 
     @app.post("/api/voice/sessions", dependencies=auth)
     async def voice_consent(body: VoiceRequest, request: Request):

@@ -204,23 +204,64 @@ def test_character_playback_uses_device_format_and_aborts_on_stop(monkeypatch):
     sent, calls = [], []
 
     def check_output(**options):
-        if (options['samplerate'], options['channels']) != (48000, 2):
+        if (options['samplerate'], options['channels'], options['dtype']) != (48000, 2, 'int16'):
             raise RuntimeError('unsupported device rate')
 
     stream = SimpleNamespace(start=lambda: calls.append('start'), abort=lambda: calls.append('abort'),
                              stop=lambda: calls.append('stop'), close=lambda: calls.append('close'),
                              write=sent.append)
     monkeypatch.setitem(sys.modules, 'sounddevice', SimpleNamespace(
-        query_devices=lambda **_: {'default_samplerate': 48000}, check_output_settings=check_output,
+        query_devices=lambda **_: {'name': '测试耳机', 'default_samplerate': 48000}, check_output_settings=check_output,
         RawOutputStream=lambda **_: stream, PortAudioError=RuntimeError))
     voice = CharacterVoice.__new__(CharacterVoice)
     voice.sample_rate = 44100
     voice.render = lambda _: np.full(44100, .2, dtype=np.float32)
     voice.speak('你好。正在准备回答。', lambda: bool(sent))
     assert calls == ['start', 'abort', 'close']
-    frames = np.frombuffer(sent[0], dtype='<f4').reshape(-1, 2)
-    assert frames.shape == (1200, 2) and np.max(np.abs(frames)) > .025
+    frames = np.frombuffer(sent[0], dtype='<i2').reshape(-1, 2)
+    assert frames.shape == (1200, 2) and np.max(np.abs(frames)) > 819
     assert np.array_equal(frames[:, 0], frames[:, 1])
+    sent.clear()
+    calls.clear()
+    output = voice.speak('你好。', lambda: False)
+    assert calls == ['start', 'stop', 'close']
+    assert output == {'device': '测试耳机', 'sample_rate': 48000, 'channels': 2, 'frames': 48000}
+
+
+def test_muted_volume_has_an_explanation_and_preview_does_not_enable_auto_speech(tmp_path):
+    driver = Driver()
+    driver.preferences = lambda *_: None
+    speaker = NativeSpeech(tmp_path, driver_factory=lambda: driver)
+    try:
+        assert speaker.ready.wait(3)
+        muted = speaker.configure(True, volume=0)
+        assert '音量为 0%' in muted['output_error']
+        with pytest.raises(ValueError, match='音量为 0%'):
+            speaker.say('这里没有发声')
+        assert driver.started.empty()
+        off = speaker.configure(False, volume=.7)
+        ticket = speaker.say('手动试听。', source='preview', expected_generation=off['generation'])
+        assert driver.started.get(timeout=1) == '手动试听。'
+        assert ticket.done.wait(2) and not ticket.error
+        assert not speaker.status()['enabled']
+    finally:
+        speaker.close()
+
+
+def test_stopping_companion_does_not_revoke_a_foreground_reply(tmp_path):
+    speaker, driver = speech(tmp_path, blocking=True)
+    try:
+        companion = speaker.say('随口一说。', source='companion')
+        assert driver.started.get(timeout=1) == '随口一说。'
+        generation = speaker.status()['generation']
+        speaker.stop('companion')
+        assert companion.cancelled and speaker.status()['generation'] == generation
+        reply = speaker.say('回答你刚刚的问题。', source='voice', expected_generation=generation)
+        assert driver.started.get(timeout=2) == '回答你刚刚的问题。'
+        speaker.stop()
+        assert reply.done.wait(2) and reply.cancelled
+    finally:
+        speaker.close()
 
 
 def test_corrupt_config_fails_closed_and_unknown_voice_does_not_overwrite(tmp_path):

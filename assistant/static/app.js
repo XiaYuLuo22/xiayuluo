@@ -88,7 +88,25 @@ function renderSpeech() {
   $('#speech-status').textContent = !speechKnown ? '无法核实系统朗读状态；文字聊天仍可使用。'
     : `${speechState.message || (enabled ? '新回复完成后自动朗读。' : '回复朗读已关闭。')}${!speechState.available && speechState.reason ? ` ${speechState.reason}` : ''}${speechState.truncated ? ' 本轮只朗读了部分内容，全文请看聊天。' : ''}`;
   $('#reply-speech').title = $('#speech-status').textContent;
+  renderRoomAudio();
   renderSpeechProfile();
+}
+function renderRoomAudio() {
+  const output = speechKnown && speechState.output;
+  const voiceIssue = voiceInfo?.reply_audio_error ? voiceInfo.reply_audio : '';
+  const setupIssue = speechKnown && nativeControlOwner() && speechState.phase === 'error' ? speechState.reason : '';
+  const issue = (speechKnown && speechState.output_error) || setupIssue || (!output?.frames ? voiceIssue : '');
+  const notice = $('#room-speech-issue');
+  notice.textContent = issue || '';
+  notice.hidden = !issue;
+  const preview = $('#room-speech-preview');
+  preview.hidden = !nativeControlOwner() || !speechKnown || !speechState.available;
+  preview.disabled = speechChanging || speechState.speaking || speechState.phase === 'queued'
+    || voiceInfo?.capture?.utterance_active === true || ['thinking', 'speaking'].includes(voiceInfo?.phase);
+  preview.dataset.issue = String(!!issue);
+  const status = $('#speech-output-status');
+  status.textContent = issue || (output?.device ? `最近播放到 ${output.device} · ${output.sample_rate} Hz` : '');
+  status.hidden = !status.textContent;
 }
 function acceptSpeech(info) {
   if (!info || typeof info.enabled !== 'boolean' || !Number.isInteger(info.generation)) throw new Error('朗读服务状态格式无效。');
@@ -182,7 +200,7 @@ function renderSpeechProfile() {
   const disabled = !ready || speechChanging || speechVoicesLoading;
   if (ready && !speechVoices.length && speechState.voices?.length) setSpeechVoices(speechState.voices);
   for (const id of ['speech-voice', 'speech-rate', 'speech-volume', 'speech-voices-refresh', 'speech-profile-save']) $("#" + id).disabled = disabled;
-  $('#speech-profile-preview').disabled = disabled || !speechState.enabled || speechProfileDirty;
+  $('#speech-profile-preview').disabled = disabled || speechProfileDirty || $('#room-speech-preview').disabled;
   $('#speech-profile-stop').disabled = !owner || !speechKnown || (!speechState.speaking && speechState.phase !== 'queued');
   if (!speechProfileDirty) {
     $('#speech-rate').value = Number.isInteger(speechState.rate) ? speechState.rate : 175;
@@ -230,12 +248,14 @@ $('#speech-profile-save').addEventListener('click', guarded(async () => {
   } catch (error) { await refreshSpeech(); throw error; }
   finally { speechChanging = false; renderSpeech(); }
 }));
-$('#speech-profile-preview').addEventListener('click', guarded(async () => {
-  if (!nativeControlOwner() || speechProfileDirty || speechChanging || !speechKnown || !speechState.enabled || !speechState.available) return;
+async function previewSpeech() {
+  if ($('#room-speech-preview').hidden || $('#room-speech-preview').disabled) return;
   const version = speechVersion;
-  const info = await post('/api/speech/speak', { text: '你好，我是夏鱼洛。你说完，我就接着回答。', generation: speechState.generation });
+  const info = await post('/api/speech/preview', { generation: speechState.generation });
   if (version === speechVersion) acceptSpeech(info);
-}));
+}
+$('#speech-profile-preview').addEventListener('click', guarded(() => { if (!speechProfileDirty) return previewSpeech(); }));
+$('#room-speech-preview').addEventListener('click', guarded(previewSpeech));
 $('#speech-profile-stop').addEventListener('click', () => void stopSpeech());
 
 let autonomyState = null, visualLoopState = null, localControlsLoading = false, localControlsChanging = false, localControlVersion = 0;
@@ -458,6 +478,8 @@ function renderRoomVoice(info) {
   const complete = Number.isFinite(timing.complete_ms) ? `回答完成 ${(timing.complete_ms / 1000).toFixed(2)} 秒` : '';
   const stopped = Number.isFinite(timing.stopped_ms) ? `本轮结束 ${(timing.stopped_ms / 1000).toFixed(2)} 秒` : '';
   $('#voice-reply-status').textContent = [started, first, complete, stopped, info?.reply_audio].filter(Boolean).join(' · ');
+  renderRoomAudio();
+  renderSpeechProfile();
 }
 
 function renderVoiceCapture(info) {
@@ -503,7 +525,8 @@ async function refreshVoiceInputs() {
   if (state.status?.runtime?.presentation !== 'desktop' || voiceChangingInput) return;
   const input = $('#voice-input');
   const sensitivity = $('#voice-sensitivity');
-  input.disabled = sensitivity.disabled = true;
+  const endpoint = $('#voice-endpoint');
+  input.disabled = sensitivity.disabled = endpoint.disabled = true;
   try {
     const info = await json('/api/voice/input');
     const system = info.devices.find(device => device.default);
@@ -519,12 +542,13 @@ async function refreshVoiceInputs() {
     }
     input.value = info.selected || '';
     sensitivity.value = info.sensitivity || 'headset';
+    endpoint.value = String(info.endpoint_ms || 1800);
     $('#voice-input-status').textContent = info.warning || (info.devices.length ? '' : 'Windows 未返回任何输入设备。');
     voiceInputsReady = true;
   } catch (error) {
     $('#voice-input-status').textContent = error.message;
     voiceInputsReady = false;
-  } finally { input.disabled = sensitivity.disabled = !voiceInputsReady || voiceRunning; }
+  } finally { input.disabled = sensitivity.disabled = endpoint.disabled = !voiceInputsReady || voiceRunning; }
 }
 
 async function refreshVoice() {
@@ -544,7 +568,7 @@ async function refreshVoice() {
     $('#voice-diagnose').disabled = !info.available || info.running;
     $('#voice-stop').disabled = !info.running;
     $('#voice-input-controls').hidden = !info.capture;
-    $('#voice-input').disabled = $('#voice-sensitivity').disabled = !voiceInputsReady || voiceRunning || voiceChangingInput;
+    $('#voice-input').disabled = $('#voice-sensitivity').disabled = $('#voice-endpoint').disabled = !voiceInputsReady || voiceRunning || voiceChangingInput;
     renderVoiceCapture(info);
     voiceSession = info.session_id || null;
     $('#voice-session').hidden = !voiceSession;
@@ -558,14 +582,15 @@ async function refreshVoice() {
 $('#voice-input-refresh').addEventListener('click', () => void refreshVoiceInputs());
 async function saveVoiceInput() {
   voiceChangingInput = true;
-  const input = $('#voice-input'), sensitivity = $('#voice-sensitivity');
-  input.disabled = sensitivity.disabled = true;
-  try { await post('/api/voice/input', { device: input.value || null, sensitivity: sensitivity.value }); }
+  const input = $('#voice-input'), sensitivity = $('#voice-sensitivity'), endpoint = $('#voice-endpoint');
+  input.disabled = sensitivity.disabled = endpoint.disabled = true;
+  try { await post('/api/voice/input', { device: input.value || null, sensitivity: sensitivity.value, endpoint_ms: Number(endpoint.value) }); }
   finally { voiceChangingInput = false; await refreshVoiceInputs(); }
   await refreshVoice();
 }
 $('#voice-input').addEventListener('change', guarded(saveVoiceInput));
 $('#voice-sensitivity').addEventListener('change', guarded(saveVoiceInput));
+$('#voice-endpoint').addEventListener('change', guarded(saveVoiceInput));
 async function diagnoseVoice() {
   await post('/api/voice/start', { confirm: true, diagnostic: true }); await refreshVoice();
 }

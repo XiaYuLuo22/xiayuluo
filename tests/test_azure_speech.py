@@ -14,6 +14,7 @@ import pytest
 
 from assistant import azure_speech
 from assistant.azure_speech import AZURE_VOICE_ID, AzureSpeechConfig, AzureSpeechError, AzureSpeechVoice
+from assistant.character_voice import PcmOutput, PlaybackError
 from assistant.config import Settings
 from assistant.speech import NativeSpeech, _WindowsDriver
 from test_speech import Driver
@@ -46,7 +47,7 @@ def output(monkeypatch):
     speaker = Output()
     audio = SimpleNamespace(PortAudioError=type('PortAudioError', (Exception,), {}))
     monkeypatch.setitem(sys.modules, 'sounddevice', audio)
-    monkeypatch.setattr(azure_speech, '_open_output', lambda sd, rate: (speaker, rate, 1))
+    monkeypatch.setattr(azure_speech, 'open_output', lambda sd, rate: PcmOutput(speaker, '测试耳机', rate, 1, 'float32'))
     return speaker
 
 
@@ -79,7 +80,7 @@ def test_azure_request_uses_exact_voice_and_streams_only_pcm(monkeypatch, output
     transport(monkeypatch, handler)
     voice = AzureSpeechVoice(CONFIG)
     voice.preferences(198, .5)
-    voice.speak('好 & <audio>你好</audio>', lambda: False)
+    result = voice.speak('好 & <audio>你好</audio>', lambda: False)
     assert len(requests) == 1
     request = requests[0]
     assert request.method == 'POST'
@@ -96,6 +97,15 @@ def test_azure_request_uses_exact_voice_and_streams_only_pcm(monkeypatch, output
     wave = np.frombuffer(b''.join(output.frames), dtype='<f4')
     assert wave.size == len(PCM) // 2
     assert wave.min() == -.125 and wave.max() == .125
+    assert result == {'device': '测试耳机', 'sample_rate': 24000, 'channels': 1, 'frames': len(PCM) // 2}
+
+
+def test_azure_silence_does_not_count_as_playback(monkeypatch, output):
+    transport(monkeypatch, lambda _: httpx.Response(200, content=bytes(len(PCM)),
+                                                   headers={'Content-Type': 'audio/x-wav'}))
+    with pytest.raises(PlaybackError, match='没有产生可听的音频'):
+        AzureSpeechVoice(CONFIG).speak('测试语音。', lambda: False)
+    assert output.actions == ['abort', 'close']
 
 
 @pytest.mark.parametrize(('status', 'explanation'), [(302, 'HTTP 302'), (401, '鉴权失败'),

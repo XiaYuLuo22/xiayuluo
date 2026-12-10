@@ -238,6 +238,27 @@ def wait_for_companion(client, expected):
     raise RuntimeError('The installed companion did not publish its expected line.')
 
 
+def verify_voice_preview(client):
+    input_status = client.get('/api/voice').raise_for_status().json()
+    if input_status['endpoint_ms'] != 1800 or input_status['running']:
+        raise RuntimeError('The installed voice service did not report the new default with the microphone off.')
+    stopped = client.post('/api/speech/stop').raise_for_status().json()
+    client.post('/api/speech/preview', json={'generation': stopped['generation']}).raise_for_status()
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        status = client.get('/api/speech').raise_for_status().json()
+        if status['phase'] == 'idle' and not status['speaking']:
+            output = status['output']
+            if output.get('frames', 0) > 0:
+                return {'phase': 'played_to_windows_output', 'output': output, 'endpoint_ms': input_status['endpoint_ms']}
+            issue = status['output_error']
+            if issue.startswith(('Windows 没有可用的默认音频输出', '无法打开 Windows 音频输出')):
+                return {'phase': 'windows_output_unavailable', 'reason': issue, 'endpoint_ms': input_status['endpoint_ms']}
+            raise RuntimeError(f'Native voice preview did not produce audio: {issue or status["message"]}')
+        time.sleep(.15)
+    raise RuntimeError('The installed voice preview never completed.')
+
+
 def verify(executable, version, evidence=None):
     if sys.platform != 'win32':
         raise RuntimeError('Native desktop pet verification requires Windows.')
@@ -311,6 +332,7 @@ def verify(executable, version, evidence=None):
                           'pet_topmost': True, 'frameless': True, 'dragged': True, 'transparent_corners': True,
                           'floating_controls': bubbles, 'same_window_restored': True, 'started_in_pet': True,
                           'click_through': True, 'size_presets': [small, compact['logical_size'], large], **animation}
+                report['voice_preview'] = verify_voice_preview(client)
 
             stop_child(process)
             port = reserve_port()

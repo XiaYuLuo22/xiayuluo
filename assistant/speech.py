@@ -13,11 +13,12 @@ import time
 from uuid import uuid4
 
 from .azure_speech import AZURE_VOICE_ID, AZURE_VOICE_NAME, AzureSpeechConfig, AzureSpeechError, AzureSpeechVoice
-from .character_voice import CHARACTER_VOICE_DIR, CHARACTER_VOICE_ID, CHARACTER_VOICE_NAME, CharacterVoice
+from .character_voice import CHARACTER_VOICE_DIR, CHARACTER_VOICE_ID, CHARACTER_VOICE_NAME, CharacterVoice, PlaybackError
 
 
 DEFAULT_RATE = 180
 DEFAULT_VOLUME = 1.0
+MUTED_OUTPUT = '朗读音量为 0%，请在声音设置提高音量。'
 
 
 def _rate(value):
@@ -193,7 +194,7 @@ class _WindowsDriver:
         self.active.preferences(rate, volume)
 
     def speak(self, text, cancelled):
-        self.active.speak(text, cancelled)
+        return self.active.speak(text, cancelled)
 
     def close(self):
         if self.system is not None:
@@ -201,7 +202,7 @@ class _WindowsDriver:
 
 
 class NativeSpeech:
-    BACKGROUND_SOURCES = {'proactive', 'autonomy', 'greeting'}
+    BACKGROUND_SOURCES = {'proactive', 'autonomy', 'greeting', 'companion'}
 
     def __init__(self, data_dir, *, platform=None, driver_factory=None, azure=None):
         self.path = Path(data_dir) / 'speech.json'
@@ -225,6 +226,8 @@ class NativeSpeech:
         self.activity_callback = None
         self.background_blocked = False
         self.truncated = False
+        self.output = {}
+        self.output_error = ''
         self.ready = Event()
         self._load()
         if driver_factory is None:
@@ -302,9 +305,12 @@ class NativeSpeech:
                                         AZURE_VOICE_NAME if selected == AZURE_VOICE_ID else ''),
                      'voices': self.voices(), 'rate': self.rate, 'volume': self.volume,
                      'personalization_available': self.personalization_available,
-                     'truncated': self.truncated, 'generation': self.generation}
+                     'truncated': self.truncated, 'generation': self.generation, 'output': dict(self.output),
+                     'output_error': self.output_error or (MUTED_OUTPUT if self.enabled and not self.volume else '')}
             if self.platform == 'win32':
                 state['azure_speech'] = self.azure.status()
+                if selected == AZURE_VOICE_ID and self.enabled:
+                    state['output_error'] = state['output_error'] or self.azure.issue
             return state
 
     def voices(self):
@@ -349,6 +355,8 @@ class NativeSpeech:
             if (enabled, selected, selected_rate, selected_volume) != (self.enabled, self.voice_id, self.rate, self.volume):
                 self.generation += 1
                 self._cancel_locked()
+                self.output = {}
+                self.output_error = ''
             self.enabled, self.voice_id = enabled, selected
             self.rate, self.volume = selected_rate, selected_volume
             self.warning = ''
@@ -367,8 +375,10 @@ class NativeSpeech:
                 raise ValueError('朗读状态已改变，旧回复不会继续播放。')
             if self.background_blocked and source in self.BACKGROUND_SOURCES:
                 raise ValueError('麦克风开启时，后台提示仅显示文字。')
-            if not self.enabled or self.closing:
+            if self.closing or (not self.enabled and source != 'preview'):
                 raise ValueError('回复朗读已关闭。')
+            if not self.volume:
+                raise ValueError(MUTED_OUTPUT)
             if not self.available:
                 raise ValueError(self.reason or self.message)
             if self.voice_id == AZURE_VOICE_ID and not any(voice['id'] == AZURE_VOICE_ID for voice in self._voice_options):
@@ -377,6 +387,8 @@ class NativeSpeech:
             ticket = SpeechTicket(cleaned, source, truncated)
             self.pending = ticket
             self.truncated = truncated
+            self.output = {}
+            self.output_error = ''
             self.phase, self.message = 'queued', '回复已加入本机朗读；可随时停止。'
             self.condition.notify_all()
             return ticket
@@ -394,8 +406,9 @@ class NativeSpeech:
 
     def stop(self, source=None):
         with self.condition:
-            if source is None or any(ticket is not None and ticket.source == source for ticket in (self.active, self.pending)):
+            if source is None:
                 self.generation += 1
+            if source is None or any(ticket is not None and ticket.source == source for ticket in (self.active, self.pending)):
                 self._cancel_locked(source)
                 self.message = '朗读已停止；不会重播旧回复。'
             self.condition.notify_all()
@@ -452,6 +465,7 @@ class NativeSpeech:
                     self.message = ('正在使用微软晓伊朗读，语音识别已暂停。' if voice_id == AZURE_VOICE_ID
                                     else '正在本地朗读，语音识别已暂停。')
                 try:
+                    output = None
                     if callback:
                         callback(True)
                     if not ticket.cancelled:
@@ -459,8 +473,8 @@ class NativeSpeech:
                         if self.personalization_available:
                             driver.preferences(rate, volume)
                         if not ticket.cancelled and not self.closing:
-                            driver.speak(ticket.spoken_text, lambda: ticket.cancelled or self.closing)
-                except AzureSpeechError as error:
+                            output = driver.speak(ticket.spoken_text, lambda: ticket.cancelled or self.closing)
+                except (AzureSpeechError, PlaybackError) as error:
                     if not ticket.cancelled:
                         ticket.error = str(error)
                 except Exception:
@@ -479,9 +493,13 @@ class NativeSpeech:
                             pass
                     with self.condition:
                         self.active = None
-                        self.phase = 'idle'
-                        self.message = ticket.error or ('朗读已停止。' if ticket.cancelled else
-                            '朗读完成；长回复剩余部分请查看文字。' if ticket.truncated else '朗读完成。')
+                        if self.pending is None:
+                            self.phase = 'idle'
+                            self.message = ticket.error or ('朗读已停止。' if ticket.cancelled else
+                                '朗读完成；长回复剩余部分请查看文字。' if ticket.truncated else '朗读完成。')
+                            if not ticket.cancelled:
+                                self.output = output or {}
+                                self.output_error = ticket.error
                         ticket.done.set()
         except Exception as error:
             with self.condition:

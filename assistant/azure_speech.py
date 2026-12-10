@@ -6,7 +6,7 @@ from xml.sax.saxutils import escape
 
 import httpx
 
-from .character_voice import _close_output, _open_output, _write_output
+from .character_voice import PlaybackError, open_output
 
 
 AZURE_VOICE_ID = 'azure-speech-xiaoyi'
@@ -50,12 +50,14 @@ class AzureSpeechVoice:
         self.rate, self.volume = rate, volume
 
     def speak(self, text, cancelled):
-        if cancelled() or not self.volume:
+        if cancelled():
             return
+        if not self.volume:
+            raise PlaybackError('朗读音量为 0%，请在声音设置提高音量。')
         if self.config.issue:
             raise AzureSpeechError(self.config.issue)
         try:
-            asyncio.run(self._cancellable_speech(text, cancelled))
+            return asyncio.run(self._cancellable_speech(text, cancelled))
         except httpx.TimeoutException:
             raise AzureSpeechError('微软晓伊连接或合成超时，请检查网络后再试听。') from None
         except httpx.RequestError:
@@ -67,7 +69,7 @@ class AzureSpeechVoice:
             while not task.done() and not cancelled():
                 await asyncio.wait((task,), timeout=.05)
             if not cancelled():
-                await task
+                return await task
         finally:
             if not task.done():
                 task.cancel()
@@ -98,14 +100,14 @@ class AzureSpeechVoice:
                 content_type = response.headers.get('content-type', '').split(';', 1)[0].strip().lower()
                 if not (content_type.startswith('audio/') or content_type == 'application/octet-stream'):
                     raise AzureSpeechError('微软晓伊返回了无法播放的音频。')
-                await self._play(response.aiter_bytes(chunk_size=2400), cancelled)
+                return await self._play(response.aiter_bytes(chunk_size=2400), cancelled)
 
     async def _play(self, chunks, cancelled):
         import numpy as np
         import sounddevice as sd
         import soxr
 
-        stream = resampler = None
+        output = resampler = None
         length = 0
         completed = False
         try:
@@ -115,24 +117,30 @@ class AzureSpeechVoice:
                 length += len(chunk)
                 if len(chunk) % 2 or length > MAX_AUDIO_BYTES:
                     raise AzureSpeechError('微软晓伊返回了无法播放的音频。')
-                if stream is None:
-                    stream, rate, channels = _open_output(sd, SAMPLE_RATE)
-                    if rate != SAMPLE_RATE:
-                        resampler = soxr.ResampleStream(SAMPLE_RATE, rate, 1, dtype='float32', quality='LQ')
+                if output is None:
+                    output = open_output(sd, SAMPLE_RATE)
+                    if output.rate != SAMPLE_RATE:
+                        resampler = soxr.ResampleStream(SAMPLE_RATE, output.rate, 1, dtype='float32', quality='LQ')
                 samples = np.frombuffer(chunk, dtype='<i2').astype(np.float32) * (self.volume / 32768)
                 if resampler is not None:
                     samples = resampler.resample_chunk(samples)
-                _write_output(stream, samples, rate, channels, cancelled)
-            if stream is None and not cancelled():
+                output.write(samples, cancelled)
+            if cancelled():
+                return
+            if output is None:
                 raise AzureSpeechError('微软晓伊没有返回可播放的音频。')
-            if resampler is not None and not cancelled():
+            if resampler is not None:
                 samples = resampler.resample_chunk(np.empty(0, dtype=np.float32), last=True)
-                _write_output(stream, samples, rate, channels, cancelled)
+                output.write(samples, cancelled)
+            if cancelled():
+                return
+            result = output.result()
             completed = True
+            return result
         except (sd.PortAudioError, ValueError) as error:
-            if isinstance(error, AzureSpeechError):
+            if isinstance(error, (AzureSpeechError, PlaybackError)):
                 raise
             raise AzureSpeechError('微软晓伊播放失败，请检查 Windows 默认音频输出。') from None
         finally:
-            if stream is not None:
-                _close_output(stream, cancelled() or not completed)
+            if output is not None:
+                output.close(cancelled() or not completed)

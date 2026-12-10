@@ -12,8 +12,8 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from assistant.voice import ConversationGate, DesktopVoice, WakeGate
-from assistant.voice_audio import FRAME_BYTES
+from assistant.voice import ConversationGate, DesktopVoice, VOICE_ENDPOINT_MS, WakeGate
+from assistant.voice_audio import FRAME_BYTES, FRAME_MS
 from tools.prepare_voice_model import MODEL, unpack
 
 
@@ -121,7 +121,8 @@ def test_running_voice_uses_no_wake_gate_and_revokes_when_ended(monkeypatch, tim
         def start(self):
             if voice.reply_error:
                 calls.append(('resumed', voice.reply_error))
-            self.callback(b'\x12' * (FRAME_BYTES * 4) + bytes(FRAME_BYTES * 50), 54 * 320, None, None)
+            silence = VOICE_ENDPOINT_MS // FRAME_MS
+            self.callback(b'\x12' * (FRAME_BYTES * 4) + bytes(FRAME_BYTES * silence), (4 + silence) * 320, None, None)
 
     class Recognizer:
         def __init__(self, *args):
@@ -221,7 +222,8 @@ def test_mic_uses_vosk_while_sensevoice_loads_then_reuses_both_models(tmp_path, 
                         lambda _: SimpleNamespace(is_speech=lambda frame, rate: bool(frame[0])))
     voice = DesktopVoice('http://localhost', 'fixture', platform='win32', model=tmp_path / 'voice-model')
     voice.available = lambda: (True, '')
-    voiced, silence = b'\x22' * (FRAME_BYTES * 6), bytes(FRAME_BYTES * 40)
+    silence_frames = VOICE_ENDPOINT_MS // FRAME_MS
+    voiced, silence = b'\x22' * (FRAME_BYTES * 6), bytes(FRAME_BYTES * silence_frames)
     try:
         voice.start(diagnostic=True)
         receive = inputs.get(timeout=3)
@@ -231,11 +233,11 @@ def test_mic_uses_vosk_while_sensevoice_loads_then_reuses_both_models(tmp_path, 
         assert voice.engine == 'vosk' and voice.phase == 'listening' and not release.is_set()
         release.set()
         voice._sensevoice_thread.join(3)
-        receive(silence, 40 * 320, None, None)
+        receive(silence, silence_frames * 320, None, None)
         wait_until(lambda: voice.capture.get('last_text') == '先用本机转写')
         assert not decoded
         wait_until(lambda: voice.engine == 'sensevoice')
-        receive(voiced + silence, 46 * 320, None, None)
+        receive(voiced + silence, (6 + silence_frames) * 320, None, None)
         wait_until(lambda: voice.capture.get('last_text') == '精确转写')
         assert decoded[0] > len(voiced)
         voice.stop()
@@ -243,7 +245,7 @@ def test_mic_uses_vosk_while_sensevoice_loads_then_reuses_both_models(tmp_path, 
         assert not voice.thread.is_alive()
         voice.start(diagnostic=True)
         again = inputs.get(timeout=3)
-        again(voiced + silence, 46 * 320, None, None)
+        again(voiced + silence, (6 + silence_frames) * 320, None, None)
         wait_until(lambda: voice.capture.get('last_text') == '精确转写')
         assert voice.startup_timing['vosk_cached'] is True
         assert len(models) == len(decoder_loads) == 1
@@ -282,6 +284,7 @@ def test_voice_reuses_speaker_and_muted_speech_never_stops_microphone():
     voice = DesktopVoice('http://127.0.0.1:12345', 'fixture', speech=shared)
     voice._speak('只显示文字')
     assert not voice.stop_event.is_set()
+    assert voice.status()['reply_audio_error'] and '回复朗读已关闭' in voice.status()['reply_audio']
     assert calls == [('只显示文字', 'voice')]
     voice.stop()
     assert calls[-1] == ('stop', 'voice')

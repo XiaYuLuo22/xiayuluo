@@ -443,6 +443,15 @@
   pointer-events: auto;
 }
 .desktop-pet .room-stop-actions { justify-content: center; gap: 5px; }
+.desktop-pet #room-speech-preview:not([data-issue='true']) { display: none; }
+.desktop-pet #room-speech-issue {
+  max-width: min(280px, 82vw);
+  margin: 0;
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: #fff;
+}
 .desktop-pet .room-stop-actions button {
   padding: 4px 7px;
   border: 1px solid var(--line);

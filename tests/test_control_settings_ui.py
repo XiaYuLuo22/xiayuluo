@@ -106,7 +106,7 @@ def test_voice_profile_is_explicit_and_uses_plain_local_names(page):
     page.route('**/api/speech/voices', lambda route: route.fulfill(json={'items': [
         {'id': 'zh-a', 'name': '系统中文甲', 'languages': ['zh']},
         {'id': 'zh-b', 'name': '<img src=x onerror="window.voiceExecuted=true">', 'languages': ['zh']}]}))
-    page.route('**/api/speech/speak', preview)
+    page.route('**/api/speech/preview', preview)
     desktop(page)
     page.evaluate('refreshSpeech()')
     page.locator('[data-view="settings"]').click()
@@ -125,7 +125,7 @@ def test_voice_profile_is_explicit_and_uses_plain_local_names(page):
     assert calls == [('configure', {'enabled': True, 'voice_id': 'zh-b', 'rate': 210, 'volume': .55})]
     page.locator('#speech-profile-preview').click()
     playwright_api.expect(page.locator('#speech-profile-stop')).to_be_enabled()
-    assert calls[-1] == ('preview', {'text': '你好，我是夏鱼洛。你说完，我就接着回答。', 'generation': 1})
+    assert calls[-1] == ('preview', {'generation': 1})
     assert page.locator('#speech-personalization img').count() == 0
     assert page.evaluate('window.voiceExecuted === undefined')
 
