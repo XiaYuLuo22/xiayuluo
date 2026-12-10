@@ -51,39 +51,52 @@ class CharacterVoice:
         return samples * (gain * self.volume)
 
     def speak(self, text, cancelled, *, output_id=None, begin_output=lambda: True):
-        import sounddevice as sd
-        import soxr
+        sentences = re.findall(r'[^。！？!?；;]{1,48}[。！？!?；;]*', text)
+        return play_pcm((self.render(sentence) for sentence in sentences if sentence.strip()), self.sample_rate,
+                        cancelled, output_id=output_id, begin_output=begin_output)
 
-        output = None
-        completed = False
-        try:
-            for sentence in re.findall(r'[^。！？!?；;]{1,48}[。！？!?；;]*', text):
-                if cancelled():
-                    return
-                if not sentence.strip():
-                    continue
-                samples = self.render(sentence)
-                if cancelled():
-                    return
-                if samples.size == 0:
-                    continue
-                if output is None:
-                    if not begin_output():
-                        return
-                    output = open_output(sd, self.sample_rate, output_id)
-                if output.rate != self.sample_rate:
-                    samples = soxr.resample(samples, self.sample_rate, output.rate, quality='LQ')
-                output.write(samples, cancelled)
-            if cancelled():
-                return
+
+def play_pcm(segments, sample_rate, cancelled, *, output_id=None, begin_output=lambda: True):
+    import sounddevice as sd
+    import soxr
+
+    output = None
+    completed = False
+    try:
+        segments = iter(segments)
+        while not cancelled():
+            samples = next(segments, None)
+            if samples is None or cancelled():
+                break
+            if not samples.size:
+                continue
             if output is None:
-                raise PlaybackError('离线声音没有生成可播放的音频。')
-            result = output.result()
-            completed = True
-            return result
-        finally:
-            if output is not None:
-                output.close(cancelled() or not completed)
+                if not begin_output():
+                    return
+                output = open_output(sd, sample_rate, output_id)
+            if output.rate != sample_rate:
+                samples = soxr.resample(samples, sample_rate, output.rate, quality='LQ')
+            output.write(samples, cancelled)
+        if cancelled():
+            return
+        if output is None:
+            raise PlaybackError('声音合成没有产生可播放的音频。')
+        result = output.result()
+        completed = True
+        return result
+    finally:
+        if output is not None:
+            output.close(cancelled() or not completed)
+
+
+def play_test_tone(volume, cancelled, *, output_id=None, begin_output=lambda: True):
+    import numpy as np
+
+    sample_rate = 24000
+    seconds = np.arange(sample_rate * 2 // 5) / sample_rate
+    fade = np.minimum(np.minimum(seconds, seconds[-1] - seconds) / .03, 1)
+    samples = (np.sin(2 * np.pi * 520 * seconds) * fade * (.18 * volume)).astype(np.float32)
+    return play_pcm((samples,), sample_rate, cancelled, output_id=output_id, begin_output=begin_output)
 
 
 def output_devices(sd):

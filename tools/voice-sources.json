@@ -55,5 +55,5 @@
     "converter": "https://github.com/k2-fsa/sherpa-onnx",
     "license": "MIT"
   },
-  "windows_python": { "vosk": "0.3.45", "sounddevice": "0.5.6", "pyttsx3": "2.99", "sherpa-onnx": "2.0.3" }
+  "windows_python": { "vosk": "0.3.45", "sounddevice": "0.5.6", "pywin32": "311", "sherpa-onnx": "2.0.3" }
 }

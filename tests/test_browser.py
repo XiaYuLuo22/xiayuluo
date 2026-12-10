@@ -1248,7 +1248,8 @@ def test_desktop_room_shows_playback_failure_and_can_preview_without_auto_readin
         output_id = None
 
         def status(self):
-            return {**super().status(), 'output_error': '' if self.output_id else 'Windows 没有可用的默认音频输出。'}
+            return {**super().status(), 'voice_name': 'Microsoft Zira Desktop', 'chinese_fallback': '夏鱼洛 · 清亮普通话',
+                    'output_error': '' if self.output_id else 'Windows 没有可用的默认音频输出。'}
 
         def outputs(self):
             return {'selected': self.output_id, 'items': [{'id': 'c' * 24, 'name': '我的耳机',
@@ -1276,6 +1277,11 @@ def test_desktop_room_shows_playback_failure_and_can_preview_without_auto_readin
         playwright_api.expect(page.locator('#speech-device')).to_be_enabled()
         assert native.output_id == 'c' * 24
         playwright_api.expect(page.locator('#speech-device')).to_have_value('c' * 24)
+        playwright_api.expect(page.locator('#speech-profile-status')).to_contain_text('中文使用 夏鱼洛 · 清亮普通话')
+        page.get_by_role('button', name='测试播放设备').click()
+        playwright_api.expect(page.locator('#speech-profile-stop')).to_be_enabled()
+        assert native.calls[-1] == ('播放设备测试', 'output-test', native.generation)
+        assert not native.enabled
 
 
 def test_reply_speech_stop_and_switch_are_independent_of_microphone(page, browser_app):

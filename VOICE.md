@@ -38,11 +38,11 @@ App 每次打开时打一次招呼。Windows 桌宠小窗也会显示问候。�
 
 普通文字新回复完整生成后默认朗读，独立于麦克风/离线识别模型；可在电脑输入栏/设置或手机聊天栏/设备页关闭、随时停止。不会读历史、失败/未完成或待确认回复，切会话、新问题和关开使旧播放失效。播放失败不影响文字，手机普通文字朗读仅前台。先完整生成后播放，暂不支持边生成边朗读或语音打断。
 
-Windows 安装包内置「夏鱼洛 · 清亮普通话」，由 MeloTTS 中文与英文模型在本机生成，可以在设置中试听。已选 Windows SAPI 音色和语速、音量保存在本机 `speech.json`。角色音色和 SAPI 都由独立线程播放。Android 使用系统本地音色。 [MeloTTS 来源与许可](https://github.com/myshell-ai/MeloTTS)
+Windows 安装包内置「夏鱼洛 · 清亮普通话」，由 MeloTTS 中文与英文模型在本机生成，可以在设置中试听。已选音色、语速和音量保存在本机 `speech.json`。选择 Zira 等非中文系统音色时，中文问候、试听及回复使用本地普通话音色，原选择用于其支持的语言。Windows SAPI 在朗读线程生成内存音频。Android 使用系统本地音色。 [MeloTTS 来源与许可](https://github.com/myshell-ai/MeloTTS)
 
 Windows 也支持微软晓伊 `zh-CN-XiaoyiNeural`。在配置目录的 `.env` 填写 Azure Speech 资源的 `AZURE_SPEECH_REGION`（如 `eastasia`）和 `AZURE_SPEECH_KEY`，重启后在「设置 → 夏鱼洛的声音 → 选择音色、语速与音量」选择微软晓伊并点击「启用微软晓伊」。启用后，微软收到待朗读的文字，包括试听和出声的陪伴内容。合成用量由该 Azure Speech 资源计费。 [微软 REST 接口](https://learn.microsoft.com/azure/ai-services/speech-service/rest-text-to-speech) · [Azure Speech 价格](https://azure.microsoft.com/pricing/details/cognitive-services/speech-services/)
 
-Windows 房间「试听声音」与设置里的「试听音色」播放同一句固定短句，自动朗读关闭时也能试听。声音设置的「播放设备」可为内置角色音色和微软晓伊选择扬声器或耳机。默认选用 Windows WASAPI 默认端点，设置显示上次收到音频的设备和采样率。音量为零、所选设备不可用或合成失败时，界面显示具体原因。系统 SAPI 音色使用 Windows 系统输出。
+Windows 房间「试听声音」与设置里的「试听音色」播放同一句固定短句。设置中的「测试播放设备」只播放本机生成的一声短音。自动朗读关闭时，这两种试听仍可使用。内置音色、Windows SAPI、微软晓伊和测试音使用设置里选的扬声器或耳机，默认选 Windows WASAPI 默认端点。App 验证音频信号后显示实际音色、输出设备和采样率。音量为零、设备不可用、合成或播放失败时会显示原因。
 
 Windows 的主动对话在收音空闲时可以朗读。合成完成后会再核对收音状态，用户已开始说话时保留该条文字。活动提示开麦期间以文字显示。出声时暂停输入并重置识别器，尾音结束后只恢复仍有效的监听。手动停止麦克风不会被朗读结束重新开启；停止麦克风不会关闭普通文字朗读。代码/链接不逐字读；长回复按平台限长并提示全文仍在聊天中。Windows 清理后最多 3000 字，手机普通文字清理后最多约 8000 字；手机语音问答当前最多读前 1800 字。
 

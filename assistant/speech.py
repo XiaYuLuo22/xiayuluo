@@ -1,25 +1,29 @@
-"""Native reply playback. All SAPI/pyttsx3 calls stay on one owned COM thread."""
+"""Native reply playback. All Windows SAPI calls stay on one owned COM thread."""
 from dataclasses import dataclass, field
 import importlib.util
 import json
+from locale import windows_locale
 import math
 import os
 from pathlib import Path
 import re
 import sys
 from tempfile import NamedTemporaryFile
+from textwrap import wrap
 from threading import Condition, Event, RLock, Thread
 import time
 from typing import Callable
 from uuid import uuid4
 
 from .azure_speech import AZURE_VOICE_ID, AZURE_VOICE_NAME, AzureSpeechConfig, AzureSpeechError, AzureSpeechVoice
-from .character_voice import CHARACTER_VOICE_DIR, CHARACTER_VOICE_ID, CHARACTER_VOICE_NAME, CharacterVoice, PlaybackError, output_devices
+from .character_voice import (CHARACTER_VOICE_DIR, CHARACTER_VOICE_ID, CHARACTER_VOICE_NAME,
+                              CharacterVoice, PlaybackError, output_devices, play_pcm, play_test_tone)
 
 
 DEFAULT_RATE = 180
 DEFAULT_VOLUME = 1.0
 MUTED_OUTPUT = '朗读音量为 0%，请在声音设置提高音量。'
+HAN_TEXT = re.compile(r'[\u3400-\u9fff\uf900-\ufaff\U00020000-\U000323af]')
 
 
 def _rate(value):
@@ -43,7 +47,7 @@ def _languages(raw):
             item = item.decode('utf-8', errors='ignore')
         if not isinstance(item, str):
             continue
-        # Some pyttsx3 backends prefix a language tag with its byte length.
+        # Some system voice metadata prefixes a language tag with its byte length.
         item = item.strip(' ' + ''.join(map(chr, range(32)))).replace('_', '-')
         if re.fullmatch(r'[A-Za-z0-9-]{1,32}', item) and item not in languages:
             languages.append(item)
@@ -106,54 +110,94 @@ class SpeechTicket:
 
 
 class _SystemDriver:
-    """Construct, use and close on exactly the same Windows COM apartment."""
+    """Synthesize with Windows SAPI and play its PCM through the chosen endpoint."""
+    sample_rate = 24000
+    # SpeechAudioFormatType.SAFT24kHz16BitMono and SpeechVoiceSpeakFlags.
+    SAPI_FORMAT = 26
+    ASYNC_PLAIN_TEXT = 1 | 16
+    PURGE = 2
+
     def __init__(self):
         import pythoncom
-        import pyttsx3
+        from win32com.client.dynamic import Dispatch
+
         self.com = pythoncom
+        self.dispatch = Dispatch
         self.com.CoInitialize()
         try:
-            self.engine = pyttsx3.init('sapi5')
+            self.engine = self.dispatch('SAPI.SpVoice')
+            self.engine.AllowAudioOutputFormatChangesOnNextSet = False
         except Exception:
+            self.engine = None
             self.com.CoUninitialize()
             raise
 
+    def _tokens(self):
+        tokens = self.engine.GetVoices()
+        return (tokens.Item(index) for index in range(min(tokens.Count, 256)))
+
     def voices(self):
-        return [{'id': str(voice.id), 'name': str(voice.name),
-                 'languages': _languages(voice.languages),
-                 'chinese': any(name in (str(voice.languages) + str(voice.name)).casefold()
-                                for name in ('zh', 'chinese', '中文'))}
-                for voice in self.engine.getProperty('voices')]
+        options = []
+        for token in self._tokens():
+            languages = []
+            try:
+                for code in token.GetAttribute('Language').split(';'):
+                    if re.fullmatch(r'[0-9a-fA-F]{1,8}', code.strip()):
+                        locale = windows_locale.get(int(code, 16))
+                        if locale:
+                            languages.append(locale)
+            except self.com.com_error:
+                pass
+            options.append({'id': token.Id, 'name': token.GetDescription(), 'languages': languages})
+        return options
 
     def select(self, voice_id):
-        self.engine.setProperty('voice', voice_id)
+        for token in self._tokens():
+            if token.Id == voice_id:
+                self.engine.Voice = token
+                return
+        raise PlaybackError('所选 Windows 音色已不可用，请在声音设置重新选择。')
 
     def preferences(self, rate, volume):
-        self.engine.setProperty('rate', rate)
-        self.engine.setProperty('volume', volume)
+        self.engine.Rate = round((rate - DEFAULT_RATE) / 15)
+        self.engine.Volume = 100
+        self.volume = volume
 
-    def speak(self, text, cancelled):
+    def render(self, text, cancelled):
+        import numpy as np
+
         if cancelled():
             return
-        started = False
+        stream = self.dispatch('SAPI.SpMemoryStream')
+        stream.Format.Type = self.SAPI_FORMAT
+        self.engine.AudioOutputStream = stream
+        deadline = time.monotonic() + 18
+        completed = False
         try:
-            self.engine.say(text.replace('<', '＜').replace('>', '＞'))
-            self.engine.startLoop(False)
-            started = True
-            while self.engine.isBusy() and not cancelled():
-                self.engine.iterate()
-                time.sleep(.02)
+            self.engine.Speak(text, self.ASYNC_PLAIN_TEXT)
+            while not cancelled():
+                if self.engine.WaitUntilDone(40):
+                    completed = True
+                    break
+                if time.monotonic() >= deadline:
+                    raise PlaybackError('Windows 音色合成超时，请试听其他音色。')
         finally:
-            self.engine.stop()
-            if started:
-                self.engine.endLoop()
+            if not completed:
+                self.engine.Speak('', self.ASYNC_PLAIN_TEXT | self.PURGE)
+        if cancelled():
+            return
+        data = bytes(stream.GetData())
+        if stream.Format.Type != self.SAPI_FORMAT or len(data) % 2 or len(data) > self.sample_rate * 2 * 20:
+            raise PlaybackError('Windows 音色返回的音频格式无效，请试听其他音色。')
+        return np.frombuffer(data, dtype='<i2').astype(np.float32) * (self.volume / 32768)
+
+    def speak(self, text, cancelled, *, output_id=None, begin_output=lambda: True):
+        segments = (self.render(chunk, cancelled) for chunk in wrap(text, width=72, break_on_hyphens=False))
+        return play_pcm(segments, self.sample_rate, cancelled, output_id=output_id, begin_output=begin_output)
 
     def close(self):
-        try:
-            self.engine.stop()
-        finally:
-            self.engine = None
-            self.com.CoUninitialize()
+        self.engine = None
+        self.com.CoUninitialize()
 
 
 class _WindowsDriver:
@@ -196,10 +240,6 @@ class _WindowsDriver:
         self.active.preferences(rate, volume)
 
     def speak_output(self, text, cancelled, output_id, begin_output):
-        if self.active is self.system:
-            if begin_output():
-                return self.system.speak(text, cancelled)
-            return None
         return self.active.speak(text, cancelled, output_id=output_id, begin_output=begin_output)
 
     def close(self):
@@ -245,7 +285,7 @@ class NativeSpeech:
             if self.platform != 'win32':
                 self.reason = '系统回复朗读仅在 Windows 原生 App 中运行；浏览器/云端不播放电脑声音。'
             elif (not (CHARACTER_VOICE_DIR / 'model.onnx').is_file()
-                  and not all(importlib.util.find_spec(name) for name in ('pyttsx3', 'pythoncom'))):
+                  and not all(importlib.util.find_spec(name) for name in ('win32com', 'pythoncom'))):
                 self.reason = '本地语音未安装，请使用含角色音色的 Windows 安装包。'
             else:
                 driver_factory = lambda: _WindowsDriver(self.azure)
@@ -362,15 +402,16 @@ class NativeSpeech:
 
     def status(self):
         with self.lock:
-            selected = self.voice_id or next(
-                (voice['id'] for voice in self._voice_options if voice['chinese'] and voice['local']), '')
+            chinese = next((voice for voice in self._voice_options if voice['chinese'] and voice['local']), {})
+            selected = self.voice_id or chinese.get('id', '')
+            voice = next((voice for voice in self._voice_options if voice['id'] == selected), {})
             state = {'available': self.available, 'enabled': self.enabled, 'speaking': self.active is not None,
                      'playing_audio': self.playing_audio,
                      'phase': self.phase, 'message': self.warning or self.message, 'reason': self.reason,
                      'engine': {CHARACTER_VOICE_ID: 'character', AZURE_VOICE_ID: 'azure'}.get(selected, 'system'),
                      'voice_id': self.voice_id,
-                     'voice_name': next((voice['name'] for voice in self._voice_options if voice['id'] == selected),
-                                        AZURE_VOICE_NAME if selected == AZURE_VOICE_ID else ''),
+                     'voice_name': voice.get('name', AZURE_VOICE_NAME if selected == AZURE_VOICE_ID else ''),
+                     'chinese_fallback': chinese.get('name', '') if voice and not voice['chinese'] else '',
                      'voices': self.voices(), 'rate': self.rate, 'volume': self.volume,
                      'personalization_available': self.personalization_available,
                      'truncated': self.truncated, 'generation': self.generation, 'output': dict(self.output),
@@ -378,7 +419,7 @@ class NativeSpeech:
                      'output_error': self.output_error or self.output_warning or (MUTED_OUTPUT if self.enabled and not self.volume else '')}
             if self.platform == 'win32':
                 state['azure_speech'] = self.azure.status()
-                if selected == AZURE_VOICE_ID and self.enabled:
+                if selected == AZURE_VOICE_ID and self.enabled and not self.output:
                     state['output_error'] = state['output_error'] or self.azure.issue
             return state
 
@@ -444,13 +485,14 @@ class NativeSpeech:
                 raise ValueError('朗读状态已改变，旧回复不会继续播放。')
             if self.background_blocked and source in self.BACKGROUND_SOURCES and not (source == 'companion' and play_when):
                 raise ValueError('麦克风开启时，后台提示仅显示文字。')
-            if self.closing or (not self.enabled and source != 'preview'):
+            if self.closing or (not self.enabled and source not in ('preview', 'output-test')):
                 raise ValueError('回复朗读已关闭。')
             if not self.volume:
                 raise ValueError(MUTED_OUTPUT)
             if not self.available:
                 raise ValueError(self.reason or self.message)
-            if self.voice_id == AZURE_VOICE_ID and not any(voice['id'] == AZURE_VOICE_ID for voice in self._voice_options):
+            if (source != 'output-test' and self.voice_id == AZURE_VOICE_ID
+                    and not any(voice['id'] == AZURE_VOICE_ID for voice in self._voice_options)):
                 raise ValueError(self.azure.issue or '微软晓伊不可用，请检查声音设置。')
             self._cancel_locked()
             ticket = SpeechTicket(cleaned, source, truncated, play_when=play_when)
@@ -458,7 +500,8 @@ class NativeSpeech:
             self.truncated = truncated
             self.output = {}
             self.output_error = ''
-            self.phase, self.message = 'queued', '回复已加入本机朗读；可随时停止。'
+            self.phase = 'queued'
+            self.message = '播放设备测试已排队。' if source == 'output-test' else '回复已加入本机朗读；可随时停止。'
             self.condition.notify_all()
             return ticket
 
@@ -502,6 +545,7 @@ class NativeSpeech:
         try:
             driver = factory()
             voices = _voice_options(driver.voices())
+            by_id = {voice['id']: voice for voice in voices}
             chinese = next((voice for voice in voices if voice['chinese'] and voice['local']), None)
             if not chinese:
                 raise ValueError('缺少 Windows 系统本地中文声音，请在系统语言/语音设置中安装中文声音。')
@@ -511,7 +555,7 @@ class NativeSpeech:
                 if (not self.personalization_available
                         and (self.rate != DEFAULT_RATE or self.volume != DEFAULT_VOLUME)):
                     raise ValueError('当前系统驱动无法应用已保存的语速和音量，原配置保留。')
-                if self.voice_id and self.voice_id not in {voice['id'] for voice in voices}:
+                if self.voice_id and self.voice_id not in by_id:
                     if self.voice_id == AZURE_VOICE_ID:
                         self.warning = self.azure.issue or '微软晓伊不可用，请检查声音设置。'
                     else:
@@ -528,10 +572,15 @@ class NativeSpeech:
                     ticket, self.pending = self.pending, None
                     self.active = ticket
                     voice_id = self.voice_id or chinese['id']
+                    tone = ticket.source == 'output-test'
+                    voice = by_id.get(voice_id, chinese)
+                    if not voice['chinese'] and HAN_TEXT.search(ticket.spoken_text):
+                        voice = chinese
+                        voice_id = voice['id']
                     rate, volume, output_id = self.rate, self.volume, self.output_id
                     callback = self.activity_callback
                     self.phase = 'speaking'
-                    self.message = '正在准备朗读。'
+                    self.message = '正在准备播放测试音。' if tone else '正在准备朗读。'
                 output = None
 
                 def cancelled():
@@ -545,11 +594,18 @@ class NativeSpeech:
                         callback(True)
                     with self.lock:
                         self.playing_audio = True
-                        self.message = ('正在使用微软晓伊朗读。' if voice_id == AZURE_VOICE_ID else '正在本地朗读。')
+                        if tone:
+                            self.message = '正在播放测试音。'
+                        else:
+                            self.message = f'正在使用{voice["name"]}朗读。'
                     return True
 
                 try:
-                    if not ticket.cancelled:
+                    if tone and not cancelled():
+                        output = play_test_tone(volume, cancelled, output_id=output_id, begin_output=begin_output)
+                        if output:
+                            output['kind'] = 'tone'
+                    elif not cancelled():
                         driver.select(voice_id)
                         if self.personalization_available:
                             driver.preferences(rate, volume)
@@ -558,12 +614,14 @@ class NativeSpeech:
                                 output = driver.speak_output(ticket.spoken_text, cancelled, output_id, begin_output)
                             elif begin_output():
                                 output = driver.speak(ticket.spoken_text, cancelled)
+                        if output:
+                            output['voice_name'] = voice['name']
                 except (AzureSpeechError, PlaybackError) as error:
                     if not ticket.cancelled:
                         ticket.error = str(error)
                 except Exception:
                     if not ticket.cancelled:
-                        ticket.error = {
+                        ticket.error = '测试音播放失败，请检查 Windows 的音频输出。' if tone else {
                             AZURE_VOICE_ID: '微软晓伊朗读失败，请检查音频输出和 Azure Speech 配置。',
                             CHARACTER_VOICE_ID: '夏鱼洛音色播放失败，请检查 Windows 的默认音频输出。',
                         }.get(voice_id, '系统朗读失败，请检查系统中文声音和音频输出设备。')
@@ -580,8 +638,14 @@ class NativeSpeech:
                         self.active = None
                         if self.pending is None:
                             self.phase = 'idle'
-                            self.message = ticket.error or ('朗读已停止。' if ticket.cancelled else
-                                '朗读完成；长回复剩余部分请查看文字。' if ticket.truncated else '朗读完成。')
+                            if ticket.error:
+                                self.message = ticket.error
+                            elif ticket.cancelled:
+                                self.message = '朗读已停止。'
+                            elif tone:
+                                self.message = f'测试音已送到「{output["device"]}」。'
+                            else:
+                                self.message = '朗读完成；长回复剩余部分请查看文字。' if ticket.truncated else '朗读完成。'
                             if not ticket.cancelled:
                                 self.output = output or {}
                                 self.output_error = ticket.error

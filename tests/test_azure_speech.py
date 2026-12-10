@@ -134,6 +134,8 @@ def test_azure_missing_or_invalid_config_never_sends(monkeypatch, region):
 
 def make_speech(tmp_path, monkeypatch, local, config=CONFIG):
     local.preferences = lambda *_: None
+    speak = local.speak
+    local.speak = lambda text, cancelled, *, output_id, begin_output: speak(text, cancelled) if begin_output() else None
     monkeypatch.setattr('assistant.speech.CHARACTER_VOICE_DIR', tmp_path / 'absent-bundled-model')
     monkeypatch.setattr('assistant.speech._SystemDriver', lambda: local)
     result = NativeSpeech(tmp_path, platform='win32', driver_factory=lambda: _WindowsDriver(config), azure=config)

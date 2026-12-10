@@ -1015,6 +1015,13 @@ def create_app(settings=None, *, memory=None, transport=None):
             raise HTTPException(409, '请在 Windows App 试听音色。')
         return await queue_speech(speech, '你好，我是夏鱼洛。你说完，我就接着回答。', body.generation, 'preview')
 
+    @app.post('/api/speech/output-test', dependencies=auth)
+    async def test_speech_output(body: SpeechPlaybackRequest, request: Request):
+        speech = local_speech(request)
+        if not native_control_ready():
+            raise HTTPException(409, '请在 Windows App 测试播放设备。')
+        return await queue_speech(speech, '播放设备测试', body.generation, 'output-test')
+
     @app.post("/api/voice/sessions", dependencies=auth)
     async def voice_consent(body: VoiceRequest, request: Request):
         if not body.confirm:

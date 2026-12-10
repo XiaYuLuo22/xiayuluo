@@ -108,7 +108,8 @@ function renderRoomAudio() {
     || voiceInfo?.capture?.utterance_active === true || ['thinking', 'speaking'].includes(voiceInfo?.phase);
   preview.dataset.issue = String(!!issue);
   const status = $('#speech-output-status');
-  status.textContent = issue || (output?.device ? `最近播放到 ${output.device} · ${output.sample_rate} Hz` : '');
+  const audio = output?.kind === 'tone' ? '测试音' : (output?.voice_name || '朗读音频');
+  status.textContent = issue || (output?.device ? `${audio}已送到 ${output.device} · ${output.sample_rate} Hz` : '');
   status.hidden = !status.textContent;
 }
 function acceptSpeech(info) {
@@ -205,6 +206,8 @@ function renderSpeechProfile() {
   if (ready && !speechVoices.length && speechState.voices?.length) setSpeechVoices(speechState.voices);
   for (const id of ['speech-voice', 'speech-rate', 'speech-volume', 'speech-voices-refresh', 'speech-profile-save']) $("#" + id).disabled = disabled;
   $('#speech-profile-preview').disabled = disabled || speechProfileDirty || $('#room-speech-preview').disabled;
+  $('#speech-output-test').hidden = !nativeControlOwner();
+  $('#speech-output-test').disabled = !ready || $('#room-speech-preview').disabled;
   $('#speech-profile-stop').disabled = !owner || !speechKnown || (!speechState.speaking && speechState.phase !== 'queued');
   if (!speechProfileDirty) {
     $('#speech-rate').value = Number.isInteger(speechState.rate) ? speechState.rate : 175;
@@ -220,7 +223,10 @@ function renderSpeechProfile() {
   $('#speech-azure-status').textContent = speechState.azure_speech?.message || '';
   $('#speech-profile-save').textContent = selectingAzureSpeech($('#speech-voice').value) ? '启用微软晓伊' : '保存语音设置';
   if (!ready && !speechVoicesLoading) $('#speech-profile-status').textContent = speechState.reason || '请在 Windows 桌面 App 中选择音色。';
-  if (ready && !speechProfileDirty && speechState.voice_name) $('#speech-profile-status').textContent = speechState.voice_name;
+  if (ready && !speechProfileDirty && speechState.voice_name) {
+    const fallback = speechState.chinese_fallback ? ` · 中文使用 ${speechState.chinese_fallback}` : '';
+    $('#speech-profile-status').textContent = speechState.voice_name + fallback;
+  }
 }
 for (const id of ['speech-voice', 'speech-rate', 'speech-volume']) $("#" + id).addEventListener('input', () => {
   speechProfileDirty = true; renderSpeechProfile();
@@ -260,6 +266,11 @@ async function previewSpeech() {
 }
 $('#speech-profile-preview').addEventListener('click', guarded(() => { if (!speechProfileDirty) return previewSpeech(); }));
 $('#room-speech-preview').addEventListener('click', guarded(previewSpeech));
+$('#speech-output-test').addEventListener('click', guarded(async () => {
+  const version = speechVersion;
+  const info = await post('/api/speech/output-test', { generation: speechState.generation });
+  if (version === speechVersion) acceptSpeech(info);
+}));
 $('#speech-profile-stop').addEventListener('click', () => void stopSpeech());
 
 let speechDevicesBusy = false;
@@ -283,7 +294,7 @@ async function refreshSpeechDevices() {
     }
     select.value = result.selected || '';
     note.textContent = result.warning || (result.items.length
-      ? '内置音色和微软晓伊使用这里选择的设备。Windows 系统音色跟随系统输出。'
+      ? '朗读和测试音都送到这里选择的设备。'
       : 'Windows 没有返回播放设备。');
     select.disabled = false;
   } catch (error) { note.textContent = error.message; }

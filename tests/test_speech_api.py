@@ -31,7 +31,7 @@ class SpeechStub:
     def say(self, text, *, source='chat', expected_generation=None):
         if self.fail:
             raise self.fail
-        if (not self.enabled and source != 'preview') or expected_generation != self.generation:
+        if (not self.enabled and source not in ('preview', 'output-test')) or expected_generation != self.generation:
             raise ValueError('朗读已停止或授权代次已改变。')
         self.calls.append((text, source, expected_generation))
         self.speaking = True
@@ -66,6 +66,7 @@ def test_headless_speech_reports_unavailable_without_opening_audio(client_factor
 @pytest.mark.parametrize('method,path,body', [('get', '/api/speech', None),
     ('post', '/api/speech', {'enabled': False}), ('post', '/api/speech/stop', {}),
     ('post', '/api/speech/preview', {'generation': 0}),
+    ('post', '/api/speech/output-test', {'generation': 0}),
     ('get', '/api/speech/outputs', None), ('post', '/api/speech/output', {'device': None}),
     ('post', '/api/speech/speak', {'text': '你好', 'generation': 0})])
 def test_speech_routes_require_local_authorization(client_factory, method, path, body):
@@ -105,6 +106,21 @@ def test_desktop_preview_uses_fixed_phrase_while_auto_playback_is_off(client_fac
     assert not records
 
 
+def test_output_test_uses_only_a_current_native_window_and_accepts_no_text(client_factory):
+    client, records = client_factory()
+    native = attach(client)
+    native.enabled = False
+    path = '/api/speech/output-test'
+    assert client.post(path, json={'generation': 0}).status_code == 409
+    client.app.state.presentation = 'desktop'
+    client.app.state.native_window_open = True
+    assert client.post(path, json={'generation': 0, 'text': '任意文本'}).status_code == 422
+    assert client.post(path, json={'generation': 1}).status_code == 409
+    response = client.post(path, json={'generation': 0})
+    assert response.status_code == 200 and not response.json()['enabled']
+    assert native.calls == [('播放设备测试', 'output-test', 0)] and not records
+
+
 def test_stop_and_disable_reject_delayed_old_playback(client_factory):
     client, _ = client_factory()
     native = attach(client)
@@ -141,6 +157,7 @@ def test_updates_block_new_speech_but_never_block_stop_or_disable(client_factory
     native = attach(client)
     client.app.state.updating = True
     assert client.post('/api/speech/speak', json={'text': '不应播放', 'generation': 0}).status_code == 409
+    assert client.post('/api/speech/output-test', json={'generation': 0}).status_code == 409
     assert client.post('/api/speech', json={'enabled': True}).status_code == 409
     assert client.post('/api/speech/stop').status_code == 200
     assert client.post('/api/speech', json={'enabled': False}).status_code == 200
@@ -150,6 +167,7 @@ def test_updates_block_new_speech_but_never_block_stop_or_disable(client_factory
 @pytest.mark.parametrize('method,path,body', [('get', '/api/speech', None),
     ('post', '/api/speech', {'enabled': False}), ('post', '/api/speech/stop', {}),
     ('post', '/api/speech/preview', {'generation': 0}),
+    ('post', '/api/speech/output-test', {'generation': 0}),
     ('get', '/api/speech/outputs', None), ('post', '/api/speech/output', {'device': None}),
     ('post', '/api/speech/speak', {'text': '不允许远程发声', 'generation': 0})])
 def test_phone_cannot_remote_control_computer_speaker(client_factory, tmp_path, method, path, body):

@@ -66,7 +66,7 @@ Windows 最终转写采用 FunAudioLLM 的 [SenseVoiceSmall](https://github.com/
 
 Windows 的角色音色使用 MyShell.ai 的 MeloTTS 中文与英文单说话人模型，由 k2-fsa 转换成 ONNX。模型使用 MIT 许可，原始许可和来源说明随包放在角色音色资源目录。固定归档和每个随包文件的 SHA-256 见 `tools/voice-sources.json`。 [MeloTTS](https://github.com/myshell-ai/MeloTTS) · [ONNX 模型发布页](https://github.com/k2-fsa/sherpa-onnx/releases/tag/tts-models)
 
-Windows 可选 [python-sounddevice](https://github.com/spatialaudio/python-sounddevice) 0.5.6（MIT，调用 PortAudio）和 [pyttsx3](https://github.com/nateshmbhat/pyttsx3) 2.99（MPL-2.0，使用系统 SAPI）。Windows 原始许可由打包脚本从实际依赖中收集；系统声音不随源码复制。独立 JVM 状态机测试使用 Kotlin 2.2.10（Apache-2.0）与 JUnit 4.13.2（EPL-1.0），不把测试依赖打进 APK。
+Windows 可选 [python-sounddevice](https://github.com/spatialaudio/python-sounddevice) 0.5.6（MIT，调用 PortAudio）和 [pywin32](https://github.com/mhammond/pywin32) 311（PSF，调用 Windows SAPI）。打包脚本从已安装依赖中收集许可。系统声音由 Windows 提供。独立 JVM 状态机测试使用 Kotlin 2.2.10（Apache-2.0）与 JUnit 4.13.2（EPL-1.0），不把测试依赖打进 APK。
 
 Windows 输入转换使用 [Python-SoXR 1.2.0](https://github.com/dofuuz/python-soxr/tree/v1.2.0)（LGPL-2.1-or-later，原始源码和构建说明在该版本中），分句使用 [webrtcvad-wheels 2.0.14.post1](https://pypi.org/project/webrtcvad-wheels/2.0.14.post1/)（MIT 与内含的 WebRTC 许可）。两者通过独立的 Python 原生扩展随 Windows 包提供，保留实际 wheel 的许可证和许可文本。Android 继续使用其原生音频实现。
 

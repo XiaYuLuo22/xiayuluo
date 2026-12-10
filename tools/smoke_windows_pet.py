@@ -264,25 +264,24 @@ def verify_startup_greeting(client):
     raise RuntimeError('The installed app never attempted its automatic startup greeting.')
 
 
-def verify_voice_preview(client):
-    input_status = client.get('/api/voice').raise_for_status().json()
-    if input_status['endpoint_ms'] != 1800 or input_status['running']:
-        raise RuntimeError('The installed voice service did not report the new default with the microphone off.')
+def verify_playback(client, route, expected):
     stopped = client.post('/api/speech/stop').raise_for_status().json()
-    client.post('/api/speech/preview', json={'generation': stopped['generation']}).raise_for_status()
+    client.post(route, json={'generation': stopped['generation']}).raise_for_status()
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
         status = client.get('/api/speech').raise_for_status().json()
         if status['phase'] == 'idle' and not status['speaking']:
             output = status['output']
             if output.get('frames', 0) > 0:
-                return {'phase': 'played_to_windows_output', 'output': output, 'endpoint_ms': input_status['endpoint_ms']}
+                if any(output.get(key) != value for key, value in expected.items()):
+                    raise RuntimeError(f'Unexpected playback source for {route}: {output}')
+                return {'phase': 'played_to_windows_output', 'output': output}
             issue = status['output_error']
             if unavailable_output(issue):
-                return {'phase': 'windows_output_unavailable', 'reason': issue, 'endpoint_ms': input_status['endpoint_ms']}
-            raise RuntimeError(f'Native voice preview did not produce audio: {issue or status["message"]}')
+                return {'phase': 'windows_output_unavailable', 'reason': issue}
+            raise RuntimeError(f'{route} did not produce audio: {issue or status["message"]}')
         time.sleep(.15)
-    raise RuntimeError('The installed voice preview never completed.')
+    raise RuntimeError(f'{route} never completed.')
 
 
 def verify(executable, version, evidence=None):
@@ -359,8 +358,22 @@ def verify(executable, version, evidence=None):
                           'pet_topmost': True, 'frameless': True, 'dragged': True, 'transparent_corners': True,
                           'floating_controls': bubbles, 'same_window_restored': True, 'started_in_pet': True,
                           'click_through': True, 'size_presets': [small, compact['logical_size'], large], **animation}
-                report['voice_preview'] = verify_voice_preview(client)
                 report['startup_greeting'] = startup_greeting
+                input_status = client.get('/api/voice').raise_for_status().json()
+                if input_status['endpoint_ms'] != 1800 or input_status['running']:
+                    raise RuntimeError('The installed voice service did not report the default with the microphone off.')
+                saved_voice = next((voice for voice in speech['voices'] if 'Zira' in voice['name']), None)
+                if saved_voice is None:
+                    saved_voice = next((voice for voice in speech['voices'] if voice['source'] == 'installed-system'
+                                        and not voice['chinese']), None)
+                if saved_voice:
+                    profile = client.post('/api/speech', json={'enabled': True, 'voice_id': saved_voice['id']}).raise_for_status().json()
+                    if profile.get('chinese_fallback') != speech['voice_name']:
+                        raise RuntimeError('The installed App did not select its bundled Chinese voice for Chinese text.')
+                    report['saved_system_voice'] = saved_voice['name']
+                report['voice_preview'] = {**verify_playback(client, '/api/speech/preview', {'voice_name': speech['voice_name']}),
+                                           'endpoint_ms': input_status['endpoint_ms']}
+                report['output_test'] = verify_playback(client, '/api/speech/output-test', {'kind': 'tone'})
                 devices = client.get('/api/speech/outputs').raise_for_status().json()
                 report['windows_playback_endpoints'] = len(devices['items'])
 
@@ -370,6 +383,11 @@ def verify(executable, version, evidence=None):
             process = subprocess.Popen(command, **options)
             with httpx.Client(base_url=f'http://127.0.0.1:{port}', trust_env=False, timeout=5) as client:
                 wait_for_desktop(client, user32, process, version)
+                if saved_voice:
+                    profile = client.get('/api/speech').raise_for_status().json()
+                    if profile['voice_id'] != saved_voice['id']:
+                        raise RuntimeError('The Windows voice preference did not survive restarting the installed App.')
+                    report['startup_with_saved_system_voice'] = verify_startup_greeting(client)
                 wait_for_companion(client, FOLLOW_UP)
             report['companion_memory_after_restart'] = 'passed'
             report['bundled_character_voice'] = 'ready'

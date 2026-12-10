@@ -9,8 +9,9 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from assistant.character_voice import CHARACTER_VOICE_ID, CharacterVoice, open_output
-from assistant.speech import NativeSpeech, speech_text
+from assistant.azure_speech import AZURE_VOICE_ID
+from assistant.character_voice import CHARACTER_VOICE_ID, CharacterVoice, open_output, output_devices
+from assistant.speech import NativeSpeech, _SystemDriver, speech_text
 
 
 class Driver:
@@ -114,7 +115,7 @@ def test_stop_and_mute_reject_delayed_reply_generation_and_preserve_preference(t
         for generation in (True, -1, old):
             with pytest.raises(ValueError, match='旧回复'):
                 speaker.say('旧回复', expected_generation=generation)
-        ticket = speaker.say('新的回复', expected_generation=speaker.status()['generation'])
+        ticket = speaker.say('A new reply.', expected_generation=speaker.status()['generation'])
         assert ticket.done.wait(3)
         assert ('local-other',) in [args for name, _, args in driver.calls if name == 'select']
     finally:
@@ -243,6 +244,74 @@ def test_character_playback_uses_device_format_and_aborts_on_stop(monkeypatch):
     assert output == {'device': '测试耳机', 'sample_rate': 48000, 'channels': 2, 'frames': 48000}
 
 
+def test_saved_english_voice_only_plays_english_and_chinese_uses_local_voice(tmp_path):
+    path = tmp_path / 'speech.json'
+    path.write_text('{"schema":1,"enabled":true,"voice_id":"local-other"}', encoding='ascii')
+    original = path.read_bytes()
+    speaker, driver = speech(tmp_path)
+    try:
+        assert speaker.status()['chinese_fallback'] == '本机中文声音'
+        for text, source in [('你好，我是夏鱼洛。', 'greeting'), ('你好，今天继续聊。', 'companion'),
+                             ('Hello, how are you?', 'chat')]:
+            ticket = speaker.say(text, source=source)
+            assert ticket.done.wait(3) and not ticket.error
+        assert [args[0] for call, _, args in driver.calls if call == 'select'] == [
+            'local-zh', 'local-zh', 'local-other']
+        assert speaker.status()['voice_id'] == 'local-other' and path.read_bytes() == original
+    finally:
+        speaker.close()
+
+
+def test_output_test_sends_pcm_to_the_chosen_device_even_without_azure(tmp_path, monkeypatch):
+    frames, used = [], []
+    stream = SimpleNamespace(start=lambda: None, stop=lambda: None, close=lambda: None, write=frames.append)
+    sd = windows_audio(check_output_settings=lambda **_: None,
+                       RawOutputStream=lambda **options: used.append(options['device']) or stream)
+    monkeypatch.setitem(sys.modules, 'sounddevice', sd)
+    (tmp_path / 'speech.json').write_text(json.dumps({'schema': 1, 'enabled': False, 'voice_id': AZURE_VOICE_ID}))
+    driver = Driver()
+    speaker = NativeSpeech(tmp_path, platform='win32', driver_factory=lambda: driver)
+    try:
+        assert speaker.ready.wait(3)
+        selected = output_devices(sd)[0]['id']
+        state = speaker.configure_output(selected)
+        ticket = speaker.say('播放设备测试', source='output-test', expected_generation=state['generation'])
+        assert ticket.done.wait(3) and not ticket.error and not ticket.cancelled
+        status = speaker.status()
+        assert not status['enabled'] and status['voice_id'] == AZURE_VOICE_ID
+        assert status['output'] == {'kind': 'tone', 'device': '系统映射器', 'sample_rate': 44100,
+                                    'channels': 2, 'frames': 17640}
+        assert used == [0] and np.max(np.abs(np.frombuffer(b''.join(frames), dtype='<f4'))) > .16
+        assert driver.started.empty() and not status['output_error']
+    finally:
+        speaker.close()
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows SAPI is required')
+def test_windows_sapi_synthesizes_audible_pcm_without_default_audio_endpoint(monkeypatch):
+    sent, used = [], []
+    stream = SimpleNamespace(start=lambda: None, stop=lambda: None, close=lambda: None, write=sent.append)
+    sd = windows_audio(check_output_settings=lambda **_: None,
+                       RawOutputStream=lambda **options: used.append(options['device']) or stream)
+    monkeypatch.setitem(sys.modules, 'sounddevice', sd)
+    driver = _SystemDriver()
+    try:
+        voices = driver.voices()
+        english = [voice for voice in voices if any(tag.startswith('en') for tag in voice['languages'])]
+        if not english:
+            pytest.skip('No English SAPI voice is installed on this machine')
+        voice = next((voice for voice in english if 'Zira' in voice['name']), english[0])
+        driver.select(voice['id'])
+        driver.preferences(180, .6)
+        result = driver.speak('Hello. Windows speech playback test.', lambda: False,
+                              output_id=output_devices(sd)[0]['id'])
+        wave = np.frombuffer(b''.join(sent), dtype='<f4')
+        assert used == [0] and result['device'] == '系统映射器'
+        assert result['frames'] == wave.size // 2 > 10000 and float(np.max(np.abs(wave))) > .01
+    finally:
+        driver.close()
+
+
 def test_explicit_audio_endpoint_is_saved_and_missing_device_does_not_fall_back(tmp_path, monkeypatch):
     stream = SimpleNamespace(start=lambda: None, stop=lambda: None, close=lambda: None)
     opened = []
@@ -316,6 +385,8 @@ def test_muted_volume_has_an_explanation_and_preview_does_not_enable_auto_speech
         assert '音量为 0%' in muted['output_error']
         with pytest.raises(ValueError, match='音量为 0%'):
             speaker.say('这里没有发声')
+        with pytest.raises(ValueError, match='音量为 0%'):
+            speaker.say('播放设备测试', source='output-test')
         assert driver.started.empty()
         off = speaker.configure(False, volume=.7)
         ticket = speaker.say('手动试听。', source='preview', expected_generation=off['generation'])

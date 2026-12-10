@@ -219,10 +219,11 @@
             <button id="speech-device-refresh" type="button" class="secondary-button">刷新输出设备</button>
             <p id="speech-device-note" role="status"></p>
           </div>
+          <button type="button" id="speech-output-test" class="secondary-button" disabled hidden>测试播放设备</button>
           <button type="button" id="speech-profile-preview" class="secondary-button" disabled>试听音色</button>
           <button type="button" id="speech-profile-stop" class="secondary-button" disabled>停止试听 / 朗读</button>
           <details id="speech-profile-details" class="settings-details"><summary>选择音色、语速与音量</summary>
-          <p>安装包自带夏鱼洛的普通话音色。也可选择 Windows 音色并调节语速和音量。</p>
+          <p>安装包自带夏鱼洛的普通话音色。所选 Windows 音色只支持其他语言时，中文由本地普通话音色朗读。</p>
           <div id="speech-azure" hidden>
             <p>微软晓伊由 Azure Speech 提供。启用晓伊后，朗读和试听文本会发送给微软，由你配置的 Azure Speech 资源计费。</p>
             <p id="speech-azure-status" role="status"></p>
