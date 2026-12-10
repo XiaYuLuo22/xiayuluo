@@ -93,6 +93,41 @@ begin
   end;
 end;
 
+procedure RemoveLegacyVoiceAsset(FileName, ExpectedHash: String);
+var
+  Asset: String;
+begin
+  Asset := ExpandConstant('{app}\_internal\assistant\character-voice-model\') + FileName;
+  try
+    if FileExists(Asset) and not TrainingHasReparseParent(Asset) then
+      if CompareText(GetSHA256OfFile(Asset), ExpectedHash) = 0 then
+        if not DeleteFile(Asset) then
+          Log('Could not remove the old bundled voice asset: ' + FileName);
+  except
+    Log('Could not check the old bundled voice asset: ' + FileName);
+  end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Directory: String;
+begin
+  if CurStep <> ssPostInstall then
+    Exit;
+  Directory := ExpandConstant('{app}\_internal\assistant\character-voice-model');
+  if not DirExists(Directory) or TrainingHasReparseParent(Directory) then
+    Exit;
+  RemoveLegacyVoiceAsset('model.onnx', 'bf30582eb1b012250a35b1a4a80e7dfbcf8485e7bb9de0d95efbbeef0e4ad86d');
+  RemoveLegacyVoiceAsset('tokens.txt', 'd18664a7e12bd7ea1022ddaf951e534e136815016c5a809d6b64156bffb4369d');
+  RemoveLegacyVoiceAsset('lexicon.txt', '7236884b02435ac5d10cf69b4be40a61b45aa676b5300f0e412f185748fee528');
+  RemoveLegacyVoiceAsset('date.fst', 'eb8aa079ae3cb81d8f4404992f39d61a0cb990947512b5b8d1e54d1f6980e718');
+  RemoveLegacyVoiceAsset('number.fst', '743f402181fcfebf76cc2f0546b71fa26476e626fbe4e460fb7b4c3a7a8bd5bd');
+  RemoveLegacyVoiceAsset('phone.fst', '1ac2b6fa56b1442320c4de7db08353bab8963a2b57f365eebcdd3a2d3562f8d7');
+  RemoveLegacyVoiceAsset('LICENSE', '88a50e5a02bbc2a5c2f084dc19da751aa97b1690f5fda76cd8005c8634d1ca70');
+  RemoveLegacyVoiceAsset('README.md', 'ae6e44dead53dfdbd5b4a77106226f3118eb910222b46cb5533a3860773fc6c7');
+  RemoveDir(Directory);
+end;
+
 function TrainingProtectedLocationError(InstallPath, DataPath: String): String;
 begin
   Result := '';

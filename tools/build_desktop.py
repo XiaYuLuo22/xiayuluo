@@ -14,7 +14,6 @@ APP_ICON = ROOT / "assistant/static/pet/mao.ico"
 sys.path.insert(0, str(ROOT))
 from assistant import __version__
 from tools.smoke_windows_app import smoke
-from tools.prepare_character_voice import CHARACTER_VOICE_DIR, verify as verify_character_voice
 from tools.prepare_sensevoice import SENSEVOICE_DIR, verify as verify_sensevoice
 
 
@@ -33,7 +32,6 @@ def build_command(output, work):
         "--collect-all", "sherpa_onnx",
         "--collect-all", "soxr", "--hidden-import", "_webrtcvad",
         "--additional-hooks-dir", str(ROOT / 'tools/pyinstaller_hooks'),
-        "--hidden-import", "win32com.client.dynamic", "--hidden-import", "pythoncom",
         "--hidden-import", "transitions", "--hidden-import", "transitions.extensions.asyncio",
         "--collect-all", "mss", "--hidden-import", "cv2",
         "--exclude-module", "torch", "--exclude-module", "experiments",
@@ -42,7 +40,6 @@ def build_command(output, work):
         "--add-data", f"{ROOT / 'assistant/update-config.json'}:assistant",
         "--add-data", f"{ROOT / 'assistant/voice-model'}:assistant/voice-model",
         "--add-data", f"{SENSEVOICE_DIR}:assistant/sensevoice-model",
-        "--add-data", f"{CHARACTER_VOICE_DIR}:assistant/character-voice-model",
         "--add-data", f"{ROOT / '.env.example'}:.",
         "--add-data", f"{ROOT / 'THIRD_PARTY_NOTICES.md'}:.", str(ROOT / "tools/desktop_entry.py")]
 
@@ -89,7 +86,6 @@ def main(argv=None):
     if not (ROOT / 'assistant/voice-model/am/final.mdl').is_file():
         raise SystemExit("先运行 python tools/prepare_voice_model.py，不能把缺少离线模型的包当作语音版本分发。")
     verify_sensevoice(SENSEVOICE_DIR)
-    verify_character_voice(CHARACTER_VOICE_DIR)
     app = output / "Xiayuluo"
     archive = output / "Xiayuluo-Windows.zip"
     if app.exists() or archive.exists() or (output / "Xiayuluo-Setup.exe").exists():

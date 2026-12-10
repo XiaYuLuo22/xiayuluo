@@ -102,15 +102,11 @@
             </div>
             <dl class="room-status-list">
               <div><dt>对话连接</dt><dd id="room-model-status">正在读取</dd></div>
-              <div><dt>回复朗读</dt><dd id="room-speech-status">正在读取</dd></div>
               <div id="room-companion-row" hidden><dt>主动对话</dt><dd id="room-companion-status">正在读取</dd></div>
               <div><dt>主动建议</dt><dd id="room-proactive-status">正在读取</dd></div>
             </dl>
-            <p id="room-speech-issue" class="room-mic-note" role="status" hidden></p>
             <div class="room-stop-actions">
-              <button id="room-speech-preview" class="room-text-button" type="button" hidden>试听声音</button>
               <button id="room-stop-reply" class="room-text-button" type="button" hidden>停止回复</button>
-              <button id="room-stop-speaking" class="room-text-button" type="button" hidden>停止朗读</button>
               <button id="room-stop-proactive" class="room-text-button" type="button" hidden>关闭建议</button>
               <button id="room-stop-local" class="room-text-button" type="button" hidden>停止本地任务</button>
             </div>
@@ -153,7 +149,7 @@
           <form id="chat-form" class="composer">
             <label class="sr-only" for="prompt">输入消息</label>
             <textarea id="prompt" rows="2" maxlength="12000" placeholder="和夏鱼洛聊聊，或交给我一件事…"></textarea>
-            <div class="composer-toolbar"><div class="composer-tools"><button type="button" id="mode-toggle" class="mode-pill">◌ 日常对话 <span>⌄</span></button><button type="button" id="mouse-control" class="mouse-control" aria-pressed="false" aria-describedby="mouse-control-note" disabled>鼠标控制：关</button><button type="button" id="proactive-control" class="mouse-control proactive-control" aria-pressed="false" aria-describedby="proactive-note" disabled>主动建议：关</button><button type="button" id="reply-speech" class="mouse-control" aria-pressed="false" aria-describedby="speech-status" disabled>朗读：关</button><button type="button" id="stop-speaking" class="text-button" hidden>停止朗读</button><button type="button" id="local-controls-stop" class="text-button danger" title="停止主动决策和本地视觉影子观察，不停止普通聊天" hidden>停止本地任务</button></div><div class="send-tools"><small>Enter 发送 · Shift Enter 换行</small><button type="submit" id="send" class="send-button" aria-label="发送消息">↑</button><button type="button" id="stop" class="stop-button" hidden>■ 停止</button></div></div>
+            <div class="composer-toolbar"><div class="composer-tools"><button type="button" id="mode-toggle" class="mode-pill">◌ 日常对话 <span>⌄</span></button><button type="button" id="mouse-control" class="mouse-control" aria-pressed="false" aria-describedby="mouse-control-note" disabled>鼠标控制：关</button><button type="button" id="proactive-control" class="mouse-control proactive-control" aria-pressed="false" aria-describedby="proactive-note" disabled>主动建议：关</button><button type="button" id="local-controls-stop" class="text-button danger" title="停止主动决策和本地视觉影子观察，不停止普通聊天" hidden>停止本地任务</button></div><div class="send-tools"><small>Enter 发送 · Shift Enter 换行</small><button type="submit" id="send" class="send-button" aria-label="发送消息">↑</button><button type="button" id="stop" class="stop-button" hidden>■ 停止</button></div></div>
           </form>
           <div id="mouse-control-note" class="mouse-control-note" role="status" aria-live="polite">正在读取本机鼠标控制状态…</div>
           <div id="proactive-note" class="mouse-control-note" role="status" aria-live="polite">正在读取主动建议状态；未授权前不会为此功能读屏。</div>
@@ -209,33 +205,6 @@
         <div id="cloud-sync-card" class="settings-card" hidden><h2>独立云同步 · 可选部署</h2><p id="cloud-sync-status" role="status" aria-live="polite">尚未核实云同步状态。</p><button type="button" id="cloud-sync-now" class="secondary-button" disabled>立即同步文本数据</button><details class="settings-details"><summary>同步范围与隐私</summary><p>需要独立部署的 HTTPS 云服务和设备专用凭据；公开源码仓库不是私人云存储。未配置时不上传任何数据。只同步会话、消息和非临时记忆；活动摘要、截图、训练数据、模型密钥和 Codex 登录不上传。同步文本本身不会执行任务；云任务由下方独立开关授权。冲突保留待处理，不自动覆盖；此服务不是端到端加密备份。</p></details></div>
         <div id="cloud-tasks-card" class="settings-card preference-card" hidden><div><h2>手机云任务 · 电脑执行</h2><p id="cloud-tasks-status" role="status" aria-live="polite">云任务默认关闭。</p><button type="button" id="cloud-task-records-button" class="secondary-button">查看本机任务记录</button><pre id="cloud-task-records" hidden></pre><details class="settings-details"><summary>执行权限与中断说明</summary><p>仅电脑原生 App 可开启。需要匹配当前工作区的电脑设备凭据和自动执行策略；手机必须明确提交任务，普通同步消息不会执行，不提供手机鼠标遥控。执行沿用当前 Codex 工作区与沙箱，本机新指令优先；关闭、失联或租约失效会停止本次任务，已经发生的文件变化无法撤回。不确定的任务保留本机记录，不自动重放。</p></details></div><label class="switch"><input id="cloud-task-enabled" type="checkbox" role="switch" aria-label="允许手机云任务在电脑执行" disabled><span aria-hidden="true"></span></label></div>
         <div id="training-protection" class="settings-card training-protection" hidden><h2>训练数据保护</h2><p id="training-status" role="status" aria-live="polite">正在读取本机训练数据保护状态…</p><button id="backup-training" class="secondary-button" disabled>手动备份训练数据</button><p id="training-backup-result" role="status" aria-live="polite"></p><details id="training-protection-details" class="settings-details"><summary>目录、备份记录与保护说明</summary><dl class="training-details"><dt>保护状态</dt><dd id="training-ready">尚未核实</dd><dt>训练数据目录</dt><dd id="training-root">尚未核实</dd><dt>本次运行成功备份</dt><dd><span id="training-backup-path">本次运行暂无成功备份记录</span><small id="training-backup-size"></small></dd></dl><p>重启后仅重置此处的备份记录，旧备份仍保存在训练目录的 backups 文件夹，不会因此删除。</p><p>训练数据与程序分开保存。备份仅在本机创建副本，不删除或覆盖原有数据；本界面不提供恢复覆盖或修改存储路径。备份可能含私人训练内容，请妥善保管。</p></details></div>
-        <div class="settings-card preference-card"><div><h2>回复朗读</h2><p id="speech-status" role="status" aria-live="polite">正在读取朗读状态…</p><details class="settings-details"><summary>朗读规则</summary><p>默认开启。新回复生成完成后按所选音色朗读。可以在麦克风关着时试听和朗读。长回复的全文保留在聊天中。</p></details></div><label class="switch"><input id="reply-speech-setting" type="checkbox" role="switch" aria-label="回复朗读" disabled><span aria-hidden="true"></span></label></div>
-        <div id="speech-personalization" class="settings-card local-controls" hidden>
-          <h2>夏鱼洛的声音</h2>
-          <p id="speech-profile-status" role="status" aria-live="polite">尚未读取本地音色。</p>
-          <p id="speech-output-status" role="status" hidden></p>
-          <div id="speech-device-controls" class="control-fields" hidden>
-            <label for="speech-device">播放设备<select id="speech-device" disabled><option value="">Windows 默认输出</option></select></label>
-            <button id="speech-device-refresh" type="button" class="secondary-button">刷新输出设备</button>
-            <p id="speech-device-note" role="status"></p>
-          </div>
-          <button type="button" id="speech-output-test" class="secondary-button" disabled hidden>测试播放设备</button>
-          <button type="button" id="speech-profile-preview" class="secondary-button" disabled>试听音色</button>
-          <button type="button" id="speech-profile-stop" class="secondary-button" disabled>停止试听 / 朗读</button>
-          <details id="speech-profile-details" class="settings-details"><summary>选择音色、语速与音量</summary>
-          <p>安装包自带夏鱼洛的普通话音色。所选 Windows 音色只支持其他语言时，中文由本地普通话音色朗读。</p>
-          <div id="speech-azure" hidden>
-            <p>微软晓伊由 Azure Speech 提供。启用晓伊后，朗读和试听文本会发送给微软，由你配置的 Azure Speech 资源计费。</p>
-            <p id="speech-azure-status" role="status"></p>
-          </div>
-          <div class="control-fields">
-            <label for="speech-voice">音色<select id="speech-voice" disabled><option value="">正在读取音色</option></select></label>
-            <label for="speech-rate">语速（80–300）<input id="speech-rate" type="number" min="80" max="300" step="1" value="175" disabled></label>
-            <label for="speech-volume">音量（0–100%）<input id="speech-volume" type="number" min="0" max="100" step="1" value="100" disabled></label>
-          </div>
-          <div class="control-actions"><button type="button" id="speech-voices-refresh" class="secondary-button" disabled>刷新音色</button><button type="button" id="speech-profile-save" class="primary-button" disabled>保存语音设置</button></div>
-          </details>
-        </div>
         <div id="autonomy-card" class="settings-card local-controls" hidden>
           <div class="control-heading"><h2>主动决策 · 明确目标</h2><label class="switch"><input id="autonomy-enabled" type="checkbox" role="switch" aria-label="开启本机主动决策" disabled><span aria-hidden="true"></span></label></div>
           <p id="autonomy-status" role="status" aria-live="polite">尚未核实主动决策状态。</p>

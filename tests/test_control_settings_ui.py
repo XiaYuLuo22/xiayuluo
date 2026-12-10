@@ -14,15 +14,14 @@ def test_settings_details_start_collapsed_and_stops_remain_visible(page):
             if request.method == 'POST' and any(part in request.url for part in
                 ('/api/autonomy', '/api/visual-loop', '/api/speech', '/api/proactive', '/api/updates')) else None)
     page.locator('[data-view="settings"]').click()
-    sections = ('connection-help', 'connection-status-details', 'speech-profile-details',
+    sections = ('connection-help', 'connection-status-details',
                 'autonomy-goal-details', 'visual-loop-details', 'proactive-details',
                 'voice-help', 'update-details', 'connection-config-details')
     for section in sections:
         assert not page.locator('#' + section).evaluate('(node) => node.open')
-    for control in ('chat-provider', 'approval-mode', 'reply-speech-setting', 'proactive-setting',
-                    'voice-stop', 'speech-profile-stop', 'autonomy-stop', 'visual-loop-stop', 'download-update'):
+    for control in ('chat-provider', 'approval-mode', 'proactive-setting',
+                    'voice-stop', 'autonomy-stop', 'visual-loop-stop', 'download-update'):
         playwright_api.expect(page.locator('#' + control)).to_be_visible()
-    playwright_api.expect(page.locator('#speech-rate')).to_be_hidden()
     playwright_api.expect(page.locator('#autonomy-goal')).to_be_hidden()
     playwright_api.expect(page.locator('#visual-loop-frequency')).to_be_hidden()
 
@@ -80,54 +79,12 @@ def test_new_controls_are_read_only_when_not_native_and_never_start_on_open(page
     page.route('**/api/autonomy', controls)
     page.route('**/api/visual-loop', controls)
     page.locator('[data-view="settings"]').click()
-    for card in ('speech-personalization', 'autonomy-card', 'visual-loop-card'):
+    for card in ('autonomy-card', 'visual-loop-card'):
         playwright_api.expect(page.locator('#' + card)).to_be_visible()
-    for control in ('autonomy-enabled', 'visual-loop-start', 'speech-profile-save'):
+    for control in ('autonomy-enabled', 'visual-loop-start'):
         playwright_api.expect(page.locator('#' + control)).to_be_disabled()
     playwright_api.expect(page.locator('#visual-loop-card')).to_contain_text('影子测试不执行动作')
     assert writes == []
-
-
-def test_voice_profile_is_explicit_and_uses_plain_local_names(page):
-    state = {'available': True, 'enabled': True, 'speaking': False, 'generation': 0,
-             'voice_id': 'zh-a', 'rate': 175, 'volume': .8, 'phase': 'idle', 'message': '本地声音'}
-    calls = []
-    def speech(route):
-        if route.request.method == 'POST':
-            body = route.request.post_data_json
-            calls.append(('configure', body))
-            state.update(body, generation=state['generation'] + 1)
-        route.fulfill(json=state)
-    def preview(route):
-        calls.append(('preview', route.request.post_data_json))
-        state.update(speaking=True, phase='speaking')
-        route.fulfill(json=state)
-    page.route('**/api/speech', speech)
-    page.route('**/api/speech/voices', lambda route: route.fulfill(json={'items': [
-        {'id': 'zh-a', 'name': '系统中文甲', 'languages': ['zh']},
-        {'id': 'zh-b', 'name': '<img src=x onerror="window.voiceExecuted=true">', 'languages': ['zh']}]}))
-    page.route('**/api/speech/preview', preview)
-    desktop(page)
-    page.evaluate('refreshSpeech()')
-    page.locator('[data-view="settings"]').click()
-    assert calls == []
-    page.locator('#speech-profile-details > summary').click()
-    page.locator('#speech-voices-refresh').click()
-    playwright_api.expect(page.locator('#speech-voice option')).to_have_count(2)
-    page.locator('#speech-voice').select_option('zh-b')
-    page.locator('#speech-rate').fill('210')
-    page.locator('#speech-volume').fill('55')
-    page.evaluate('refreshSpeech()')  # Periodic status must not discard unsaved input.
-    playwright_api.expect(page.locator('#speech-rate')).to_have_value('210')
-    playwright_api.expect(page.locator('#speech-profile-preview')).to_be_disabled()
-    page.locator('#speech-profile-save').click()
-    playwright_api.expect(page.locator('#speech-profile-status')).to_contain_text('已保存')
-    assert calls == [('configure', {'enabled': True, 'voice_id': 'zh-b', 'rate': 210, 'volume': .55})]
-    page.locator('#speech-profile-preview').click()
-    playwright_api.expect(page.locator('#speech-profile-stop')).to_be_enabled()
-    assert calls[-1] == ('preview', {'generation': 1})
-    assert page.locator('#speech-personalization img').count() == 0
-    assert page.evaluate('window.voiceExecuted === undefined')
 
 
 def test_autonomy_goal_and_decision_only_happen_on_explicit_actions(page):
@@ -210,7 +167,7 @@ def test_phone_path_hides_new_local_controls_without_reading_local_state(page):
     page.route('**/api/visual-loop', lambda route: (reads.append('visual'), route.fulfill(json={})))
     page.evaluate("history.replaceState(null, '', '/mobile/settings')")
     page.locator('[data-view="settings"]').click()
-    for card in ('speech-personalization', 'autonomy-card', 'visual-loop-card'):
+    for card in ('autonomy-card', 'visual-loop-card'):
         playwright_api.expect(page.locator('#' + card)).to_be_hidden()
     assert reads == []
 

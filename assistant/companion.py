@@ -75,11 +75,11 @@ class Companion:
     FIRST_TURN = 18
     INTERVAL = 70
 
-    def __init__(self, settings, preferences, codex, *, memory, ready, can_begin, publish, clock=time.monotonic,
+    def __init__(self, settings, preferences, codex, *, memory, ready, can_begin, clock=time.monotonic,
                  engine_factory=CompanionCodex):
         self.settings, self.preferences, self.codex = settings, preferences, codex
         self.memory = memory
-        self.ready, self.can_begin, self.publish, self.clock = ready, can_begin, publish, clock
+        self.ready, self.can_begin, self.clock = ready, can_begin, clock
         self.engine_factory = engine_factory
         self.task = None
         self.next_at = None
@@ -129,8 +129,6 @@ class Companion:
             self.topic = topic
             self.sequence += 1
             self.last = {'id': self.sequence, 'at': self.clock(), 'message': message, 'motion': plan.motion}
-            if message:
-                self.publish(message)
         except sqlite3.Error:
             delay = 180
             self.failure = '暂时无法读写陪伴记录，稍后会再试。'

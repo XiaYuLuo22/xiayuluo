@@ -68,12 +68,12 @@ def test_owned_service_readiness_bootstrap_and_port_release(tmp_path):
             assert bootstrap['status']['runtime']['config_file'] == str(config)
             client.headers['X-Assistant-Token'] = bootstrap['token']
             assert client.post('/api/sessions').status_code == 200
-        assert service.app.state.speech is service.app.state.voice.speech
-        assert service.app.state.speech.status()['engine'] == 'system'
+            assert not client.get('/api/speech').raise_for_status().json()['available']
+        assert not hasattr(service.app.state, 'speech') and service.app.state.voice is not None
     finally:
         service.stop()
     assert not service.thread.is_alive()
-    assert not service.app.state.speech.status()['available']
+    assert not service.app.state.voice.status()['running']
     assert (tmp_path / 'memory/memory.sqlite3').is_file()
     service.stop()  # Idempotent close event plus finally cleanup.
     with socket.socket() as probe:
@@ -146,35 +146,30 @@ def test_mobile_mode_uses_configured_loopback_port(tmp_path):
         service.stop()
 
 
-def test_window_shown_speaks_before_opening_the_microphone_without_renderer_requests(tmp_path):
+def test_window_shown_publishes_text_before_automatic_microphone_attempt(tmp_path):
     service = LocalService(Settings(data_dir=str(tmp_path), voice_autostart=False))
-    greeting_queued, greeting_done, microphone_opened = Event(), Event(), Event()
-    calls = []
+    microphone_opened = Event()
+    seen = []
+    profile = tmp_path / 'speech.json'
+    profile.write_text('{"schema":1,"enabled":true,"voice_id":"azure-speech-xiaoyi"}')
+    original = profile.read_bytes()
     try:
         service.start()
-        assert service.app.state.voice.autostart is False
         assert not service.app.state.voice.status()['running']
-        service.app.state.voice.app_opened = lambda: microphone_opened.set()
 
-        def say(text, *, source, expected_generation):
-            calls.append((text, source, expected_generation))
-            greeting_queued.set()
-            return SimpleNamespace(done=greeting_done, cancelled=False, error='')
+        def app_opened():
+            seen.append(service.app.state.startup_greeting)
+            microphone_opened.set()
 
-        service.app.state.speech.status = lambda: {'enabled': True, 'available': True,
-            'phase': 'idle', 'speaking': False, 'generation': 0}
-        service.app.state.speech.say = say
+        service.app.state.voice.app_opened = app_opened
         service.on_window_shown()
-        assert greeting_queued.wait(3) and not microphone_opened.is_set()
-        greeting_done.set()
         assert microphone_opened.wait(3)
-        assert service.app.state.greeting_audio['phase'] == 'played'
         service.on_window_shown()
         service.stop()
-        service.on_window_shown()
-        assert calls == [('你好，我是夏鱼洛。很高兴见到你。', 'greeting', 0)]
+        assert seen == [{'id': 'startup', 'message': '你好，我是夏鱼洛。很高兴见到你。'}]
+        assert not hasattr(service.app.state, 'speech')
+        assert profile.read_bytes() == original
     finally:
-        greeting_done.set()
         service.stop()
 
 

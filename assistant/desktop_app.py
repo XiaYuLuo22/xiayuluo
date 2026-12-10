@@ -25,7 +25,6 @@ from .companion import PET_SIZES
 from .pet_region import apply_region, clear_region, validate_runs
 from .server import create_app
 from .single_instance import SingleInstance
-from .speech import NativeSpeech
 from .training_storage import assert_training_separate, paths_overlap, resolve_training_root
 from . import __version__
 
@@ -116,8 +115,7 @@ class LocalService:
         self.app = app_factory(settings)
         self.app.state.presentation = "desktop"
         self.app.state.config_file = str(config_file) if config_file else ""
-        self.speech_data_dir = settings.data_dir
-        self.azure_speech = settings.azure_speech
+        self.data_dir = settings.data_dir
         self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.listener.bind(("127.0.0.1", settings.port if settings.mobile_enabled else 0))
         self.port = self.listener.getsockname()[1]
@@ -151,9 +149,8 @@ class LocalService:
                             from .voice import DesktopVoice
                             # Owned loopback service only; never write its token to disk/logs.
                             bootstrap = client.get(self.url + "/api/bootstrap").json()
-                            self.app.state.speech = NativeSpeech(self.speech_data_dir, azure=self.azure_speech)
                             self.app.state.voice = DesktopVoice(self.url, bootstrap["token"], autostart=self.voice_autostart,
-                                                                speech=self.app.state.speech, data_dir=self.speech_data_dir)
+                                                                data_dir=self.data_dir)
                             return self
                     except httpx.HTTPError:
                         pass
@@ -175,9 +172,6 @@ class LocalService:
             self.app.state.native_window_open = False
             if self.app.state.voice:
                 self.app.state.voice.stop()
-            speech = getattr(self.app.state, 'speech', None)
-            if speech is not None:
-                speech.close()
             self.app.state.voice_consents.revoke_owner("desktop")
             self.server.should_exit = True
             if self.thread.is_alive():

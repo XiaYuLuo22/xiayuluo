@@ -42,7 +42,7 @@ async def test_companion_continues_without_input_using_its_model_motion(tmp_path
 
     codex = SimpleNamespace(lock=asyncio.Lock(), available=lambda: (True, ''))
     companion = Companion(None, preferences, codex, memory=store, ready=lambda: True, can_begin=lambda: True,
-                          publish=utterances.append, clock=lambda: time[0], engine_factory=Engine)
+                          clock=lambda: time[0], engine_factory=Engine)
     assert companion.status()['enabled']
     companion.tick()
     assert companion.task is None
@@ -50,10 +50,11 @@ async def test_companion_continues_without_input_using_its_model_motion(tmp_path
     companion.tick()
     await companion.task
     assert companion.status()['last']['motion'] == 'rabbit'
+    utterances.append(companion.status()['last']['message'])
     time[0] += Companion.INTERVAL
     companion.tick()
     await companion.task
-    assert len(utterances) == 2
+    utterances.append(companion.status()['last']['message'])
     assert requests[1] == {'recent_utterances': utterances[:1], 'possible_next_topic': '窗边的花'}
     preferences.save(companion=False, size='small')
     await companion.interrupt(clear=True)
@@ -70,7 +71,7 @@ async def test_companion_resumes_after_restart_without_repeating_or_saving_silen
     path = tmp_path / 'memory.sqlite3'
     said = '我想折一条蓝色纸船。'
     replies = iter([(said, '纸船'), (said, '纸船'), ('  ', '安静一会儿'), ('纸船可以放在窗边。', '窗边')])
-    requests, published = [], []
+    requests = []
     preferences = PetPreferences(tmp_path)
     codex = SimpleNamespace(lock=asyncio.Lock(), available=lambda: (True, ''))
 
@@ -85,7 +86,7 @@ async def test_companion_resumes_after_restart_without_repeating_or_saving_silen
 
     def start(memory):
         return Companion(None, preferences, codex, memory=memory, ready=lambda: True, can_begin=lambda: True,
-                         publish=published.append, engine_factory=Engine)
+                         engine_factory=Engine)
 
     async def advance(companion):
         companion.next_at = 0
@@ -102,9 +103,11 @@ async def test_companion_resumes_after_restart_without_repeating_or_saving_silen
         await advance(restored)
         assert requests[-1] == {'recent_utterances': [said], 'possible_next_topic': '纸船'}
         await advance(restored)
-        assert [line['message'] for line in reopened.recent_companion()] == published == [said]
+        assert not restored.status()['last']['message']
+        assert [line['message'] for line in reopened.recent_companion()] == [said]
         await advance(restored)
-        assert [line['message'] for line in reopened.recent_companion()] == published == [said, '纸船可以放在窗边。']
+        assert restored.status()['last']['message'] == '纸船可以放在窗边。'
+        assert [line['message'] for line in reopened.recent_companion()] == [said, '纸船可以放在窗边。']
         assert not reopened.sessions() and not reopened.list()
 
 
@@ -112,7 +115,6 @@ async def test_companion_resumes_after_restart_without_repeating_or_saving_silen
 async def test_companion_cancels_owned_turn_and_rejects_non_pet_actions(tmp_path, store):
     started = asyncio.Event()
     released = asyncio.Event()
-    utterances = []
 
     class Engine:
         def __init__(self, *_):
@@ -128,7 +130,7 @@ async def test_companion_cancels_owned_turn_and_rejects_non_pet_actions(tmp_path
 
     codex = SimpleNamespace(lock=asyncio.Lock(), available=lambda: (True, ''))
     companion = Companion(None, PetPreferences(tmp_path), codex, memory=store, ready=lambda: True, can_begin=lambda: True,
-                          publish=utterances.append, engine_factory=Engine)
+                          engine_factory=Engine)
     companion.next_at = 0
     companion.tick()
     await started.wait()
@@ -137,7 +139,7 @@ async def test_companion_cancels_owned_turn_and_rejects_non_pet_actions(tmp_path
     companion.next_at = 0
     companion.tick()
     await companion.task
-    assert not utterances and companion.status()['last'] is None
+    assert companion.status()['last'] is None
     assert not store.recent_companion()
 
 

@@ -89,7 +89,7 @@ def model_directory():
 
 
 class DesktopVoice:
-    def __init__(self, url, token, *, platform=None, model=None, autostart=True, speech=None, data_dir=None):
+    def __init__(self, url, token, *, platform=None, model=None, autostart=True, data_dir=None):
         self.url, self.token = url, token
         self.platform = platform or sys.platform
         self.model = Path(model) if model else model_directory()
@@ -116,24 +116,10 @@ class DesktopVoice:
         self._sensevoice_thread = None
         self._sensevoice_result = None
         self.reply_timing = {}
-        self.reply_audio = ''
-        self.reply_audio_error = False
         self.reply_error = ''
         self._load_input()
         self.autostart = autostart
         self.autostart_attempted = False
-        self.speech = speech
-        self.speech_active = Event()
-        self.speech_generation = 0
-        if speech is not None:
-            speech.set_activity_callback(self._speech_activity)
-
-    def _speech_activity(self, active):
-        if active:
-            self.speech_generation += 1
-            self.speech_active.set()
-        else:
-            self.speech_active.clear()
 
     def _load_input(self):
         if self.input_path is None or not self.input_path.exists():
@@ -217,45 +203,6 @@ class DesktopVoice:
             stream.start()
             return True
 
-    def _pause_for_playback(self, stream, samples, reset):
-        """Only the ASR worker stops/restarts its native stream, never the UI/TTS thread."""
-        if not self.speech_active.is_set():
-            return False
-        stream.stop()
-        self._clear_audio(samples)
-        reset()
-        self.phase, self.message = "speaking", "正在朗读回复，暂停麦克风识别以避免回声。"
-        while self.speech_active.is_set() and not self.stop_event.wait(.03):
-            pass
-        self._clear_audio(samples)
-        reset()
-        if self._resume_input(stream):
-            self.phase, self.message = "listening", "可以直接说话，无需唤醒词；完整识别文字将用于只读问答。"
-        return True
-
-    def _speak(self, text, *, generation=None):
-        if self.stop_event.is_set():
-            return
-        if self.speech is None:
-            self.reply_audio = '文字已回复。本机朗读尚未就绪。'
-            self.reply_audio_error = True
-            return
-        try:
-            options = {'expected_generation': generation} if generation is not None else {}
-            ticket = self.speech.say(text, source='voice', **options)
-        except ValueError as error:
-            self.reply_audio = '文字已回复。' + str(error)
-            self.reply_audio_error = True
-            return
-        self.phase, self.message = 'speaking', '正在朗读，暂停识别以避免回声。'
-        while not ticket.done.wait(.03):
-            if self.stop_event.is_set():
-                self.speech.stop(source='voice')
-                return
-        self.reply_audio_error = bool(ticket.error)
-        self.reply_audio = ('文字已回复。' + ticket.error if ticket.error else
-                            '朗读已停止。' if ticket.cancelled else '已朗读回复。')
-
     def available(self):
         if self.platform != "win32":
             return False, "仅 Windows 桌面 App 支持本机语音；网页/云端不监听麦克风。"
@@ -274,8 +221,7 @@ class DesktopVoice:
                 "diagnostic": self.diagnostic, "engine": self.engine, "engine_note": self.engine_note,
                 "capture": dict(self.capture), "min_level_dbfs": MIC_LEVELS[self.sensitivity],
                 "endpoint_ms": self.endpoint_ms, "startup_timing": dict(self.startup_timing),
-                "reply_timing": dict(self.reply_timing), "reply_audio": self.reply_audio,
-                "reply_audio_error": self.reply_audio_error, "reply_error": self.reply_error}
+                "reply_timing": dict(self.reply_timing), "reply_error": self.reply_error}
 
     def app_opened(self):
         """Called by the native window, never by headless service/UI polling."""
@@ -307,11 +253,7 @@ class DesktopVoice:
             self.startup_timing = {}
             self._start_requested = time.monotonic()
             self.reply_timing = {}
-            self.reply_audio = ''
-            self.reply_audio_error = False
             self.reply_error = ''
-            if self.speech is not None:
-                self.speech.block_background(True)
             self.phase, self.message = "starting", "正在准备本机识别模型…"
             self.thread = Thread(target=self._run, name="xiayuluo-offline-voice", daemon=True)
             self.thread.start()
@@ -321,8 +263,6 @@ class DesktopVoice:
         with self.lock:
             self.autostart_attempted = True  # Stop wins over a delayed/repeated window-shown event.
             self.stop_event.set()
-        if self.speech is not None:
-            self.speech.stop(source='voice')
         if self.microphone:
             try:
                 self.microphone.abort()
@@ -386,7 +326,7 @@ class DesktopVoice:
                         part = event.get("text", "")
                         if part.strip() and 'first_text_ms' not in self.reply_timing:
                             self.reply_timing['first_text_ms'] = round((time.monotonic() - started) * 1000)
-                            self.message = '已收到回答，稍后朗读完整回复。'
+                            self.message = '已收到文字回复，正在接收后续内容。'
                         text.append(part)
                         length += len(part)
                         if length > 100000:
@@ -411,7 +351,7 @@ class DesktopVoice:
             return "本轮需要你在电脑待确认任务中批准。批准后的回答请查看聊天记录。"
         reply = "".join(text).strip()
         if not reply:
-            raise VoiceReplyError('本轮没有收到可朗读的正文。')
+            raise VoiceReplyError('本轮没有收到可显示的正文。')
         return reply
 
     def _heartbeat(self, halt, lease_token):
@@ -453,7 +393,6 @@ class DesktopVoice:
         self.capture = {'device': device, 'frames': 0, 'level_dbfs': None, 'peak_dbfs': None,
                         'partial': '', 'last_text': '', 'utterance_active': False, 'discontinuities': 0}
         gate = ConversationGate()
-        generation = self.speech_generation
         last_input = time.monotonic()
         listening = ('正在检测本机麦克风；转写仅在此处显示。' if client is None else
                      '可以直接说话，无需唤醒词；说“停止监听”可关闭麦克风。')
@@ -468,13 +407,6 @@ class DesktopVoice:
 
         self.phase, self.message = 'starting', waiting_input
         while not self.stop_event.is_set():
-            if self._pause_for_playback(stream, samples, reset_audio):
-                generation = self.speech_generation
-                last_input = time.monotonic()
-                if not self.stop_event.is_set():
-                    self.phase, self.message = (('listening', listening) if 'first_audio_ms' in self.startup_timing
-                                                else ('starting', waiting_input))
-                continue
             result = self._sensevoice_result
             if result is not None and not final_applied and not phrase.duration:
                 decoder, loaded_at = result
@@ -485,13 +417,11 @@ class DesktopVoice:
                     phrase.final_decoder = decoder
                     self.engine, self.engine_note = 'sensevoice', ''
                     self.startup_timing['sensevoice_ready_ms'] = max(0, round((loaded_at - started) * 1000))
-            if generation != self.speech_generation or overflow.is_set():
-                if overflow.is_set():
-                    overflow.clear()
-                    self.capture['discontinuities'] += 1
-                    self.message = '麦克风输入有中断，已丢弃不完整语句；请再说一次。'
+            if overflow.is_set():
+                overflow.clear()
+                self.capture['discontinuities'] += 1
+                self.message = '麦克风输入有中断，已丢弃不完整语句；请再说一次。'
                 reset_audio()
-                generation = self.speech_generation
             try:
                 audio = samples.get(timeout=.1)
             except Empty:
@@ -500,7 +430,7 @@ class DesktopVoice:
                 continue
             last_input = time.monotonic()
             for frame in pcm.feed(audio):
-                if self.stop_event.is_set() or generation != self.speech_generation or overflow.is_set():
+                if self.stop_event.is_set() or overflow.is_set():
                     break
                 if 'first_audio_ms' not in self.startup_timing:
                     self.startup_timing['first_audio_ms'] = round((time.monotonic() - started) * 1000)
@@ -519,7 +449,7 @@ class DesktopVoice:
                 self.capture['last_text'] = transcript
                 self.capture['final_engine'] = getattr(phrase, 'last_engine', 'vosk')
                 self.message = listening if transcript else '检测到声音，本句没有可用转写。'
-                if client is None or self.stop_event.is_set() or generation != self.speech_generation or overflow.is_set():
+                if client is None or self.stop_event.is_set() or overflow.is_set():
                     continue
                 action, prompt = gate.feed(transcript)
                 if action == 'ignore':
@@ -530,10 +460,7 @@ class DesktopVoice:
                     break
                 self.capture['level_dbfs'] = None
                 self.reply_timing = {}
-                self.reply_audio = ''
-                self.reply_audio_error = False
                 self.reply_error = ''
-                generation_at_question = self.speech.status()['generation'] if self.speech is not None else None
                 self.phase, self.message = 'thinking', '已完成转写，正在发送这句话。'
                 try:
                     reply = self._chat(client, prompt)
@@ -544,15 +471,17 @@ class DesktopVoice:
                     reply = ''
                 if self.stop_event.is_set():
                     break
-                if reply:
-                    self._speak(reply, generation=generation_at_question)
                 reset_audio()
-                generation = self.speech_generation
                 if not self._resume_input(stream):
                     break
                 last_input = time.monotonic()
                 self.phase = 'listening'
-                self.message = (self.reply_error + ' 当前仍在收音，可以说下一句话。') if self.reply_error else listening
+                if self.reply_error:
+                    self.message = self.reply_error + ' 当前仍在收音，可以说下一句话。'
+                elif reply:
+                    self.message = '已收到文字回复，仍在收音。'
+                else:
+                    self.message = listening
                 break  # Remaining frames predate the answer and can't begin another turn.
 
     def _run(self):
@@ -581,7 +510,7 @@ class DesktopVoice:
             overflow = Event()
 
             def receive(data, frames, timing, status):
-                if self.speech_active.is_set() or self.stop_event.is_set():
+                if self.stop_event.is_set():
                     return
                 if status:
                     overflow.set()
@@ -625,9 +554,6 @@ class DesktopVoice:
                 except Exception:
                     pass
             self.capture.update(level_dbfs=None, partial='', last_text='', utterance_active=False)
-            if self.speech is not None:
-                self.speech.stop(source='voice')
-                self.speech.block_background(False)
             if self.voice_token:
                 try:
                     with httpx.Client(headers={"X-Assistant-Token": self.token}, trust_env=False, timeout=3) as revoke:

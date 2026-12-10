@@ -69,250 +69,18 @@ async function connectCodex(refresh = false) {
 $('#connect-codex').addEventListener('click', guarded(() => connectCodex(true)));
 
 // Native reply playback uses the saved voice and only reads newly completed replies.
-let speechState = { available: false, enabled: false, speaking: false, generation: 0 };
-let speechKnown = false, speechChanging = false, speechVersion = 0;
-function renderSpeech() {
-  const enabled = speechKnown && speechState.enabled;
-  const disabled = speechChanging || !speechKnown || (!enabled && !speechState.available);
-  $('#reply-speech').textContent = `朗读：${enabled ? '开' : '关'}`;
-  $('#reply-speech').setAttribute('aria-pressed', String(enabled));
-  $('#reply-speech').disabled = disabled;
-  $('#reply-speech-setting').checked = !!enabled;
-  $('#reply-speech-setting').disabled = disabled;
-  $('#stop-speaking').hidden = !(speechState.speaking || speechState.phase === 'queued');
-  $('#room-stop-speaking').hidden = $('#stop-speaking').hidden;
-  const playing = speechState.speaking || speechState.phase === 'queued';
-  $('#room-stage').dataset.speaking = String(speechKnown && (speechState.playing_audio ?? speechState.speaking) === true);
-  $('#room-speech-status').textContent = !speechKnown ? '状态未核实' : playing ? '正在朗读'
-    : !speechState.available ? '暂不可用' : enabled ? '已开启' : '已关闭';
-  $('#speech-status').textContent = !speechKnown ? '无法核实系统朗读状态；文字聊天仍可使用。'
-    : `${speechState.message || (enabled ? '新回复完成后自动朗读。' : '回复朗读已关闭。')}${!speechState.available && speechState.reason ? ` ${speechState.reason}` : ''}${speechState.truncated ? ' 本轮只朗读了部分内容，全文请看聊天。' : ''}`;
-  $('#reply-speech').title = $('#speech-status').textContent;
-  renderRoomAudio();
-  renderSpeechProfile();
-}
-function renderRoomAudio() {
-  const output = speechKnown && speechState.output;
-  const voiceIssue = voiceInfo?.reply_audio_error ? voiceInfo.reply_audio : '';
-  const setupIssue = speechKnown && nativeControlOwner() && speechState.phase === 'error' ? speechState.reason : '';
-  const greeting = speechKnown && speechState.startup_greeting;
-  const startupIssue = greeting?.phase === 'muted' ? (!speechState.enabled ? greeting.message : '')
-    : ['error', 'unavailable'].includes(greeting?.phase) && !output?.frames ? greeting.message : '';
-  const issue = (speechKnown && speechState.output_error) || setupIssue || (!output?.frames ? voiceIssue : '') || startupIssue;
-  const notice = $('#room-speech-issue');
-  notice.textContent = issue || '';
-  notice.hidden = !issue;
-  const preview = $('#room-speech-preview');
-  preview.hidden = !nativeControlOwner() || !speechKnown || !speechState.available;
-  preview.disabled = speechChanging || speechState.speaking || speechState.phase === 'queued'
-    || voiceInfo?.capture?.utterance_active === true || ['thinking', 'speaking'].includes(voiceInfo?.phase);
-  preview.dataset.issue = String(!!issue);
-  const status = $('#speech-output-status');
-  const audio = output?.kind === 'tone' ? '测试音' : (output?.voice_name || '朗读音频');
-  status.textContent = issue || (output?.device ? `${audio}已送到 ${output.device} · ${output.sample_rate} Hz` : '');
-  status.hidden = !status.textContent;
-}
-function acceptSpeech(info) {
-  if (!info || typeof info.enabled !== 'boolean' || !Number.isInteger(info.generation)) throw new Error('朗读服务状态格式无效。');
-  if (speechKnown && info.generation < speechState.generation) return;
-  speechState = info; speechKnown = true; renderSpeech();
-}
-async function refreshSpeech() {
-  const version = speechVersion;
-  try {
-    const info = await json('/api/speech');
-    if (version === speechVersion) acceptSpeech(info);
-  } catch { if (version === speechVersion) { speechKnown = false; renderSpeech(); } }
-}
-async function stopSpeech(quiet = false) {
-  const version = ++speechVersion;
-  let backgroundStopped = true;
-  if (nativeControlOwner() && proactiveKnown && proactiveState.enabled) {
-    try {
-      const info = await post('/api/proactive/interrupt');
-      if (version !== speechVersion) return null;
-      acceptProactive(info);
-      clearProactiveNotices();
-    } catch (error) {
-      backgroundStopped = false;
-      if (!quiet) toast(`后台插话停止未确认：${error.message}`);
-    }
-  }
-  if (!speechKnown) await refreshSpeech();
-  if (speechKnown && !speechState.available && !speechState.speaking) return null;
-  try {
-    const info = await post('/api/speech/stop');
-    if (version !== speechVersion) return null;
-    acceptSpeech(info); return backgroundStopped ? speechState.generation : null;
-  }
-  catch (error) {
-    if (version === speechVersion) { speechKnown = false; renderSpeech(); }
-    if (!quiet) toast(`停止朗读未确认：${error.message}`);
-    return null;
-  }
-}
-async function toggleSpeech() {
-  if (speechChanging || !speechKnown) return;
-  const enabled = !speechState.enabled;
-  speechChanging = true; const version = ++speechVersion; renderSpeech();
-  try {
-    const info = await post('/api/speech', { enabled });
-    if (version === speechVersion) acceptSpeech(info);
-    else await refreshSpeech();
-  }
-  catch (error) { await refreshSpeech(); toast(`朗读设置失败：${error.message}`); }
-  finally { speechChanging = false; renderSpeech(); }
-}
-async function speakCompletedReply(text, generation) {
-  if (!text.trim() || generation === null || !speechKnown || !speechState.enabled ||
-      !speechState.available || generation !== speechState.generation) return;
-  const version = speechVersion;
-  try {
-    const info = await post('/api/speech/speak', { text, generation });
-    if (version === speechVersion) acceptSpeech(info);
-  }
-  catch (error) {
-    if (version !== speechVersion) return;
-    // A speaker failure must not mark a successfully saved answer unfinished.
-    toast(`文字回复已完成，朗读未开始：${error.message}`);
-    await refreshSpeech();
-  }
-}
-$('#reply-speech').addEventListener('click', guarded(toggleSpeech));
-$('#reply-speech-setting').addEventListener('change', guarded(toggleSpeech));
-$('#stop-speaking').addEventListener('click', () => void stopSpeech());
-$('#room-stop-speaking').addEventListener('click', () => void stopSpeech());
-
-let speechVoices = [], speechProfileDirty = false, speechVoicesLoading = false;
 const nativeControlOwner = () => localTrainingOwner() && state.status?.runtime?.presentation === 'desktop';
-const selectingAzureSpeech = voice => speechState.azure_speech?.voice_id === voice && voice !== speechState.voice_id;
-function setSpeechVoices(items) {
-  const select = $('#speech-voice'), selected = select.value;
-  speechVoices = items;
-  select.replaceChildren();
-  for (const voice of items) {
-    const option = el('option', '', voice.name); option.value = voice.id; select.append(option);
-  }
-  if (!items.length) { const option = el('option', '', '没有可用的音色'); option.value = ''; select.append(option); }
-  if (items.some(voice => voice.id === selected)) select.value = selected;
-  else if (items.some(voice => voice.id === speechState.voice_id)) select.value = speechState.voice_id;
-}
-function renderSpeechProfile() {
-  const owner = localTrainingOwner();
-  $('#speech-personalization').hidden = !owner;
-  const ready = owner && nativeControlOwner() && speechKnown && speechState.available;
-  $('#speech-device-controls').hidden = !nativeControlOwner();
-  const disabled = !ready || speechChanging || speechVoicesLoading;
-  if (ready && !speechVoices.length && speechState.voices?.length) setSpeechVoices(speechState.voices);
-  for (const id of ['speech-voice', 'speech-rate', 'speech-volume', 'speech-voices-refresh', 'speech-profile-save']) $("#" + id).disabled = disabled;
-  $('#speech-profile-preview').disabled = disabled || speechProfileDirty || $('#room-speech-preview').disabled;
-  $('#speech-output-test').hidden = !nativeControlOwner();
-  $('#speech-output-test').disabled = !ready || $('#room-speech-preview').disabled;
-  $('#speech-profile-stop').disabled = !owner || !speechKnown || (!speechState.speaking && speechState.phase !== 'queued');
-  if (!speechProfileDirty) {
-    $('#speech-rate').value = Number.isInteger(speechState.rate) ? speechState.rate : 175;
-    $('#speech-volume').value = Number.isFinite(speechState.volume) ? Math.round(speechState.volume * 100) : 100;
-    if (typeof speechState.voice_id === 'string') {
-      if (![...$('#speech-voice').options].some(option => option.value === speechState.voice_id)) {
-        const option = el('option', '', speechState.voice_name || '当前音色'); option.value = speechState.voice_id; $('#speech-voice').append(option);
-      }
-      $('#speech-voice').value = speechState.voice_id;
-    }
-  }
-  $('#speech-azure').hidden = !ready || !speechState.azure_speech;
-  $('#speech-azure-status').textContent = speechState.azure_speech?.message || '';
-  $('#speech-profile-save').textContent = selectingAzureSpeech($('#speech-voice').value) ? '启用微软晓伊' : '保存语音设置';
-  if (!ready && !speechVoicesLoading) $('#speech-profile-status').textContent = speechState.reason || '请在 Windows 桌面 App 中选择音色。';
-  if (ready && !speechProfileDirty && speechState.voice_name) {
-    const fallback = speechState.chinese_fallback ? ` · 中文使用 ${speechState.chinese_fallback}` : '';
-    $('#speech-profile-status').textContent = speechState.voice_name + fallback;
-  }
-}
-for (const id of ['speech-voice', 'speech-rate', 'speech-volume']) $("#" + id).addEventListener('input', () => {
-  speechProfileDirty = true; renderSpeechProfile();
-  $('#speech-profile-status').textContent = '语音设置尚未保存；试听使用已保存设置。';
-});
-$('#speech-voices-refresh').addEventListener('click', guarded(async () => {
-  if (!nativeControlOwner() || speechChanging || speechVoicesLoading) return;
-  speechVoicesLoading = true; renderSpeechProfile();
+let proactiveInterruptVersion = 0;
+async function interruptProactiveNotices() {
+  const version = ++proactiveInterruptVersion;
+  if (!nativeControlOwner() || !proactiveKnown || !proactiveState.enabled) return;
   try {
-    const result = await json('/api/speech/voices');
-    if (!Array.isArray(result.items) || result.items.length > 128 || result.items.some(item =>
-      !item || typeof item.id !== 'string' || !item.id || item.id.length > 2000 || typeof item.name !== 'string' || item.name.length > 500)) throw new Error('音色列表格式无效。');
-    setSpeechVoices(result.items);
-    $('#speech-profile-status').textContent = speechVoices.length ? `找到 ${speechVoices.length} 个音色。` : '当前没有可用的音色。';
-  } finally { speechVoicesLoading = false; renderSpeechProfile(); }
-}));
-$('#speech-profile-save').addEventListener('click', guarded(async () => {
-  if (!nativeControlOwner() || !speechKnown || !speechState.available || speechChanging || speechVoicesLoading) return;
-  const rate = Number($('#speech-rate').value), volume = Number($('#speech-volume').value);
-  if (!Number.isInteger(rate) || rate < 80 || rate > 300 || !$('#speech-volume').value.trim() || !Number.isFinite(volume) || volume < 0 || volume > 100) throw new Error('语速需为80–300的整数，音量需在0–100%。');
-  const voice = $('#speech-voice').value, version = ++speechVersion;
-  const confirmAzure = selectingAzureSpeech(voice);
-  speechChanging = true; renderSpeech();
-  try {
-    const info = await post('/api/speech', { enabled: confirmAzure || speechState.enabled,
-      ...(voice ? { voice_id: voice } : {}), ...(confirmAzure ? { confirm_azure: true } : {}), rate, volume: volume / 100 });
-    if (version === speechVersion) { speechProfileDirty = false; acceptSpeech(info); $('#speech-profile-status').textContent = '音色、语速和音量已保存，可点击试听。'; }
-    else await refreshSpeech();
-  } catch (error) { await refreshSpeech(); throw error; }
-  finally { speechChanging = false; renderSpeech(); }
-}));
-async function previewSpeech() {
-  if ($('#room-speech-preview').hidden || $('#room-speech-preview').disabled) return;
-  const version = speechVersion;
-  const info = await post('/api/speech/preview', { generation: speechState.generation });
-  if (version === speechVersion) acceptSpeech(info);
+    const info = await post('/api/proactive/interrupt');
+    if (version !== proactiveInterruptVersion) return;
+    acceptProactive(info);
+    clearProactiveNotices();
+  } catch { /* Local session actions can continue if the suggestion was already stopped. */ }
 }
-$('#speech-profile-preview').addEventListener('click', guarded(() => { if (!speechProfileDirty) return previewSpeech(); }));
-$('#room-speech-preview').addEventListener('click', guarded(previewSpeech));
-$('#speech-output-test').addEventListener('click', guarded(async () => {
-  const version = speechVersion;
-  const info = await post('/api/speech/output-test', { generation: speechState.generation });
-  if (version === speechVersion) acceptSpeech(info);
-}));
-$('#speech-profile-stop').addEventListener('click', () => void stopSpeech());
-
-let speechDevicesBusy = false;
-async function refreshSpeechDevices() {
-  if (!nativeControlOwner() || speechDevicesBusy) return;
-  speechDevicesBusy = true;
-  const select = $('#speech-device');
-  const refresh = $('#speech-device-refresh');
-  const note = $('#speech-device-note');
-  select.disabled = refresh.disabled = true;
-  try {
-    const result = await json('/api/speech/outputs');
-    const system = result.items.find(item => item.default);
-    const option = (id, label, disabled = false) => {
-      const node = el('option', '', label); node.value = id; node.disabled = disabled; return node;
-    };
-    select.replaceChildren(option('', system ? `Windows 默认 · ${system.name}` : 'Windows 默认输出'),
-      ...result.items.map(item => option(item.id, `${item.name} · ${item.host}`, !item.selectable)));
-    if (result.selected && !result.items.some(item => item.id === result.selected && item.selectable)) {
-      select.prepend(option(result.selected, '之前选择的播放设备不可用', true));
-    }
-    select.value = result.selected || '';
-    note.textContent = result.warning || (result.items.length
-      ? '朗读和测试音都送到这里选择的设备。'
-      : 'Windows 没有返回播放设备。');
-    select.disabled = false;
-  } catch (error) { note.textContent = error.message; }
-  finally { speechDevicesBusy = false; refresh.disabled = false; }
-}
-$('#speech-device-refresh').addEventListener('click', () => void refreshSpeechDevices());
-$('#speech-device').addEventListener('change', guarded(async (event) => {
-  const version = ++speechVersion;
-  speechDevicesBusy = true;
-  event.target.disabled = $('#speech-device-refresh').disabled = true;
-  try {
-    const info = await post('/api/speech/output', { device: event.target.value || null });
-    if (version === speechVersion) acceptSpeech(info);
-  } finally {
-    speechDevicesBusy = false;
-    await refreshSpeechDevices();
-  }
-}));
 
 let autonomyState = null, visualLoopState = null, localControlsLoading = false, localControlsChanging = false, localControlVersion = 0;
 let lastGoalQuestion = 0;
@@ -359,8 +127,7 @@ function renderLocalControlStop() {
   $('#room-stop-local').hidden = $('#local-controls-stop').hidden;
 }
 async function refreshLocalControls() {
-  for (const id of ['speech-personalization', 'autonomy-card', 'visual-loop-card']) $("#" + id).hidden = !localTrainingOwner();
-  renderSpeechProfile();
+  for (const id of ['autonomy-card', 'visual-loop-card']) $("#" + id).hidden = !localTrainingOwner();
   if (!localTrainingOwner() || localControlsLoading || localControlsChanging) return;
   localControlsLoading = true; const version = localControlVersion;
   try {
@@ -508,7 +275,7 @@ let voiceInfo = null;
 function renderRoomVoice(info) {
   voiceInfo = info;
   const indicator = $('#room-voice-status');
-  const labels = { starting: '正在开启语音', thinking: '正在准备语音回复', speaking: '正在朗读', approval: '语音请求待确认', off: '正在停止监听' };
+  const labels = { starting: '正在开启语音', thinking: '正在准备文字回复', approval: '语音请求待确认', off: '正在停止监听' };
   const label = !info ? '语音状态未核实' : info.phase === 'error' ? '语音需检查'
     : info.running ? labels[info.phase] || (info.diagnostic ? '麦克风检测中' : info.phase === 'listening' ? '正在监听' : '语音运行中')
     : info.available ? '麦克风未开启' : '本机语音暂不可用';
@@ -533,9 +300,7 @@ function renderRoomVoice(info) {
   const first = Number.isFinite(timing.first_text_ms) ? `发出到首段 ${(timing.first_text_ms / 1000).toFixed(2)} 秒` : '';
   const complete = Number.isFinite(timing.complete_ms) ? `回答完成 ${(timing.complete_ms / 1000).toFixed(2)} 秒` : '';
   const stopped = Number.isFinite(timing.stopped_ms) ? `本轮结束 ${(timing.stopped_ms / 1000).toFixed(2)} 秒` : '';
-  $('#voice-reply-status').textContent = [started, first, complete, stopped, info?.reply_audio].filter(Boolean).join(' · ');
-  renderRoomAudio();
-  renderSpeechProfile();
+  $('#voice-reply-status').textContent = [started, first, complete, stopped].filter(Boolean).join(' · ');
 }
 
 function renderVoiceCapture(info) {
@@ -900,7 +665,7 @@ async function installSignedUpdate() {
   updateBusy = true; $('#install-update').disabled = true; $('#check-update').disabled = true; $('#download-update').disabled = true;
   $('#update-status').textContent = '正在备份训练数据，随后从 GitHub 下载签名更新包，请勿关闭 App…';
   const stopProgress = watchUpdateProgress();
-  try { await stopSpeech(true); await post('/api/updates/install', { confirm: true }); stopProgress(); $('#update-status').textContent = '安装包已校验，正在重启安装；新版启动成功后才能确认更新完成。'; }
+  try { await interruptProactiveNotices(); await post('/api/updates/install', { confirm: true }); stopProgress(); $('#update-status').textContent = '安装包已校验，正在重启安装；新版启动成功后才能确认更新完成。'; }
   catch (error) { $('#update-status').textContent = error.message; }
   finally { stopProgress(); updateBusy = false; $('#install-update').disabled = false; $('#check-update').disabled = false; $('#download-update').disabled = false; }
 }
@@ -1010,7 +775,6 @@ function renderCompanion(info) {
   lastCompanionTurn = info.last.id;
   stage.dispatchEvent(new CustomEvent('companion-motion', { detail: info.last.motion }));
   if (info.last.message) showPetUtterance(info.last.message, 'companion');
-  void refreshSpeech();
 }
 async function refreshCompanion() {
   if (!state.token || !desktopPet.size || companionPoll || document.hidden) return;
@@ -1037,7 +801,7 @@ $('#companion-enabled').addEventListener('change', guarded(async (event) => {
 }));
 
 async function refreshSettings() {
-  await Promise.all([refreshTrainingProtection(), refreshCloudSync(), refreshLocalControls(), refreshVoiceInputs(), refreshSpeechDevices()]);
+  await Promise.all([refreshTrainingProtection(), refreshCloudSync(), refreshLocalControls(), refreshVoiceInputs()]);
 }
 
 async function openView(view) {
@@ -1326,7 +1090,7 @@ function renderSessions() {
     remove.addEventListener('click', guarded(async () => {
       if (state.busy) return toast('请先等待任务完成或停止。');
       if (!approveLocally('删除这段对话及从它产生的记忆？手动另存的记忆会保留。')) return;
-      if (state.session === session.id) await stopSpeech(true);
+      if (state.session === session.id) await interruptProactiveNotices();
       await json(`/api/sessions/${session.id}`, { method: 'DELETE' });
       if (state.session === session.id) { state.session = null; resetChat(); }
       await refreshSessions(); await refreshStatus();
@@ -1341,7 +1105,7 @@ function resetChat() {
 }
 async function loadSession(id, { navigate = true } = {}) {
   if (state.busy || state.sending) return toast('请先等待任务完成或停止。');
-  if (navigate && state.session !== id) await stopSpeech(true);
+  if (navigate && state.session !== id) await interruptProactiveNotices();
   const data = await json(`/api/sessions/${id}`);
   if (state.session !== id) { debug.reset(); setNoticeReply(null); }
   state.session = id; resetChat();
@@ -1361,7 +1125,7 @@ async function newChat() {
   $('#new-chat').disabled = true;
   try {
     if (desktopPet.enabled || desktopPetTransition) await setDesktopPet(false);
-    await stopSpeech(true);
+    await interruptProactiveNotices();
     state.session = (await post('/api/sessions')).id;
     debug.reset(); setNoticeReply(null);
     resetChat(); setMode('chat'); await openView('chat'); await refreshSessions(); await refreshStatus(); $('#prompt').focus();
@@ -1382,10 +1146,9 @@ async function consumeStream(path, body, target, started = performance.now(), co
   debug.begin(path, started);
   target.body.replaceChildren(el('span', 'thinking', '夏鱼洛正在处理'));
   let text = '', finished = false, pendingAction = false, accepted = false, reader, taskResult;
-  let speechGeneration = null;
   let outcome = 'failed';
   try {
-    speechGeneration = await stopSpeech(true);
+    await interruptProactiveNotices();
     const response = await api(path, { method: 'POST', body: JSON.stringify(body), signal: state.controller.signal });
     accepted = true;
     reader = response.body.getReader(); const decoder = new TextDecoder(); let buffer = '';
@@ -1438,7 +1201,6 @@ async function consumeStream(path, body, target, started = performance.now(), co
       if (!pendingAction) delete command.actionId;
       renderRoomCommand();
     }
-    if (!pendingAction && !state.controller.signal.aborted) await speakCompletedReply(text, speechGeneration);
   } catch (error) {
     target.row.classList.add('error');
     const note = error.name === 'AbortError' ? '已停止。已执行的操作不会撤回。' : error.message;
@@ -1678,7 +1440,7 @@ async function syncViews() {
     await refreshStatus();
     if (usingCodex() && Date.now() - codexLastAttempt > 30000) void connectCodex();
     const sessions = await refreshSessions();
-    if (state.session === observedSession && state.session && !sessions.some(item => item.id === state.session)) { await stopSpeech(true); state.session = null; resetChat(); }
+    if (state.session === observedSession && state.session && !sessions.some(item => item.id === state.session)) { await interruptProactiveNotices(); state.session = null; resetChat(); }
     if (!$('#view-chat').hidden && state.session) {
       const session = state.session;
       const data = await json(`/api/sessions/${session}`);
@@ -1804,7 +1566,7 @@ $('#command-form').addEventListener('submit', guarded(async (event) => {
   await submitPrompt($('#command-prompt'), $('#command-mode').value, true);
 }));
 $('#mode-toggle').addEventListener('click', () => setMode(state.mode === 'chat' ? 'codex' : 'chat'));
-function stopReply() { state.controller?.abort(); void stopSpeech(true); }
+function stopReply() { state.controller?.abort(); void interruptProactiveNotices(); }
 $('#stop').addEventListener('click', stopReply);
 $('#room-stop-reply').addEventListener('click', stopReply);
 $('#room-chat').addEventListener('click', guarded(async () => { await openView('chat'); $('#prompt').focus(); }));
@@ -1851,7 +1613,7 @@ $('#memory-form').addEventListener('submit', guarded(async (event) => {
 $('#clear-memory').addEventListener('click', guarded(async () => {
   if (state.busy) return toast('请先停止正在执行的任务。');
   if (!approveLocally('清空所有层级的记忆、历史对话和桌宠陪伴记录？此操作无法撤销。')) return;
-  await stopSpeech(true);
+  await interruptProactiveNotices();
   await json('/api/memories', { method: 'DELETE' }); state.session = null; resetChat();
   await refreshSessions(); await renderMemories(); toast('记忆、历史对话和桌宠陪伴记录已清空。');
 }));
@@ -1875,8 +1637,6 @@ guarded(async () => {
   setInterval(() => {
     if (voiceRunning && !document.hidden && (state.view === 'home' || state.view === 'settings')) void refreshVoice();
   }, 350);
-  void refreshSpeech();
-  setInterval(() => void refreshSpeech(), 2000);
   await refreshStatus();
   await startDesktopPet().catch((error) => toast(error.message));
   void refreshCompanion();

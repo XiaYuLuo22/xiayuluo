@@ -5,7 +5,6 @@ from threading import Event
 import pytest
 
 from assistant.config import Settings
-from assistant.speech import NativeSpeech
 from assistant.visual_loop import VisualLoop
 from test_tools import FakeDesktop
 from test_visual_loop import Source
@@ -37,7 +36,6 @@ def test_new_controls_default_off_no_capture_no_network_and_owner_only(client_fa
         assert not status.json().get('enabled', status.json().get('running'))
         assert client.get(path, headers={'X-Assistant-Token': ''}).status_code == 403
         assert client.get(path, headers={'X-Xiayuluo-Voice-Device': 'phone:fixture'}).status_code == 403
-    assert client.get('/api/speech/voices').status_code == 409
     assert client.post('/api/autonomy', json={'enabled': True}).status_code == 409
     assert client.post('/api/visual-loop/start', json={'goal': '观察', 'frequency_hz': 20}).status_code == 409
     assert not network
@@ -71,9 +69,6 @@ def test_explicit_goal_produces_read_only_decision_without_actions_or_memory(cli
     ('/api/visual-loop/start', {'goal': '测试', 'frequency_hz': True}),
     ('/api/visual-loop/start', {'goal': '测试', 'frequency_hz': 31}),
     ('/api/visual-loop/start', {'goal': '测试', 'frequency_hz': 20, 'model_path': '/private/model'}),
-    ('/api/speech', {'enabled': True, 'rate': True}),
-    ('/api/speech', {'enabled': True, 'rate': 301}),
-    ('/api/speech', {'enabled': True, 'volume': '0.5'}),
 ])
 def test_control_payloads_are_strict_before_dispatch(client_factory, path, body):
     client, _ = client_factory()
@@ -146,68 +141,13 @@ def test_update_startup_gate_blocks_new_controls_but_not_stop(client_factory, mo
     assert client.post('/api/visual-loop/stop', json={}).status_code == 200
 
 
-def test_speech_preferences_route_uses_cached_installed_voices_and_strict_local_values(client_factory):
-    client, network = client_factory()
-    class Speech:
-        def __init__(self): self.options = {}
-        def voices(self): return [{'id': 'local-zh', 'name': '本机中文', 'languages': ['zh-CN'], 'source': 'installed-system'}]
-        def configure(self, enabled, voice_id=None, **options): self.options = {'enabled': enabled, 'voice_id': voice_id, **options}
-        def status(self): return self.options
-    speech = client.app.state.speech = Speech()
-    assert client.get('/api/speech/voices').json()['items'][0]['id'] == 'local-zh'
-    result = client.post('/api/speech', json={'enabled': True, 'voice_id': 'local-zh', 'rate': 150, 'volume': .6})
-    assert result.status_code == 200 and speech.options['rate'] == 150 and speech.options['volume'] == .6
-    assert client.get('/api/speech/voices', headers={'X-Xiayuluo-Voice-Device': 'phone:fixture'}).status_code == 403
-    assert not network
-
-
-def test_stop_revokes_a_decision_speech_callback_delayed_in_the_executor(client_factory, tmp_path, monkeypatch):
+def test_new_goal_clears_the_previous_text_question(client_factory):
     client, _ = client_factory()
     native(client)
-    calls = []
-    class Driver:
-        def voices(self): return [{'id': 'zh', 'name': '中文', 'chinese': True}]
-        def select(self, identifier): pass
-        def preferences(self, rate, volume): pass
-        def speak(self, text, cancelled):
-            if not cancelled(): calls.append(text)
-        def close(self): pass
-    speech = client.app.state.speech = NativeSpeech(tmp_path / 'audio', driver_factory=Driver)
-    assert speech.ready.wait(2)
-    entered, release = Event(), Event()
-    original = asyncio.to_thread
-    async def delayed(function, *args, **kwargs):
-        if getattr(function, '__name__', '') == 'enqueue_decision_speech':
-            entered.set()
-            await original(release.wait, 3)
-        return await original(function, *args, **kwargs)
-    monkeypatch.setattr('assistant.server.asyncio.to_thread', delayed)
-    try:
-        assert client.post('/api/autonomy', json={'enabled': True}).status_code == 200
-        assert client.post('/api/autonomy/goals', json={'goal': '只提问', 'success_criteria': '我回答'}).status_code == 200
-        with ThreadPoolExecutor(max_workers=1) as worker:
-            deciding = worker.submit(client.post, '/api/autonomy/decide', json={})
-            try:
-                assert entered.wait(2)
-                assert client.post('/api/autonomy/stop', json={}).status_code == 200
-            finally:
-                release.set()
-            assert deciding.result(timeout=3).status_code == 200
-        assert not calls and speech.pending is None and speech.active is None
-    finally:
-        release.set()
-        speech.close()
-
-
-def test_new_goal_replaces_previous_autonomy_speech_without_waiting_for_a_new_chat(client_factory):
-    from test_speech_api import SpeechStub
-    client, _ = client_factory()
-    native(client)
-    speech = client.app.state.speech = SpeechStub()
     assert client.post('/api/autonomy', json={'enabled': True}).status_code == 200
     assert client.post('/api/autonomy/goals', json={'goal': '第一个目标', 'success_criteria': '核实'}).status_code == 200
     assert client.post('/api/autonomy/decide', json={}).status_code == 200
-    assert speech.speaking
+    assert any(item['source'] == 'autonomy' for item in client.app.state.initiative_context)
     new = client.post('/api/autonomy/goals', json={'goal': '替代目标', 'success_criteria': '新的标准'})
-    assert new.status_code == 200 and not speech.speaking
+    assert new.status_code == 200 and not client.app.state.initiative_context
     assert client.app.state.autonomy.export()['goal']['goal'] == '替代目标'

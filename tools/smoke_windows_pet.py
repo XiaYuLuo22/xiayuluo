@@ -41,7 +41,7 @@ if (process.argv[2] === 'login') {{
 """, encoding='utf-8')
     data_dir = directory / 'memory'
     data_dir.mkdir()
-    (data_dir / 'speech.json').write_text('{"schema":1,"enabled":true,"voice_id":""}', encoding='ascii')
+    (data_dir / 'speech.json').write_text('{"schema":1,"enabled":true,"voice_id":"azure-speech-xiaoyi"}', encoding='ascii')
     node = shutil.which('node')
     if node is None:
         raise RuntimeError('The native companion test requires the Node.js launcher.')
@@ -243,45 +243,30 @@ def wait_for_companion(client, expected):
     raise RuntimeError('The installed companion did not publish its expected line.')
 
 
-def unavailable_output(issue):
-    return issue.startswith(('Windows 没有可用的默认音频输出', '无法打开 Windows 音频输出', '无法读取 Windows 音频输出设备'))
-
-
-def verify_startup_greeting(client):
-    deadline = time.monotonic() + 22
+def verify_text_greeting(client):
+    deadline = time.monotonic() + 12
     while time.monotonic() < deadline:
-        greeting = client.get('/api/greeting').raise_for_status().json()
-        if greeting['phase'] == 'played':
-            status = client.get('/api/speech').raise_for_status().json()
-            if status['output'].get('frames', 0) > 0:
-                return {'phase': 'played_to_windows_output', 'output': status['output']}
-            raise RuntimeError('The installed startup greeting did not report non-silent output.')
-        if greeting['phase'] == 'error' and unavailable_output(greeting['message']):
-            return {'phase': 'windows_output_unavailable', 'reason': greeting['message']}
-        if greeting['phase'] not in ('waiting', 'queued'):
-            raise RuntimeError(f'The startup greeting did not try to play: {greeting}.')
+        status = client.get('/api/greeting').raise_for_status().json()
+        if status['phase'] == 'text':
+            return status['phase']
+        if status['phase'] != 'waiting':
+            raise RuntimeError(f'The installed startup greeting did not appear: {status}.')
         time.sleep(.15)
-    raise RuntimeError('The installed app never attempted its automatic startup greeting.')
+    raise RuntimeError('The installed app never published its automatic text greeting.')
 
 
-def verify_playback(client, route, expected):
-    stopped = client.post('/api/speech/stop').raise_for_status().json()
-    client.post(route, json={'generation': stopped['generation']}).raise_for_status()
-    deadline = time.monotonic() + 15
-    while time.monotonic() < deadline:
-        status = client.get('/api/speech').raise_for_status().json()
-        if status['phase'] == 'idle' and not status['speaking']:
-            output = status['output']
-            if output.get('frames', 0) > 0:
-                if any(output.get(key) != value for key, value in expected.items()):
-                    raise RuntimeError(f'Unexpected playback source for {route}: {output}')
-                return {'phase': 'played_to_windows_output', 'output': output}
-            issue = status['output_error']
-            if unavailable_output(issue):
-                return {'phase': 'windows_output_unavailable', 'reason': issue}
-            raise RuntimeError(f'{route} did not produce audio: {issue or status["message"]}')
-        time.sleep(.15)
-    raise RuntimeError(f'{route} never completed.')
+def verify_text_only(client):
+    speech = client.get('/api/speech').raise_for_status().json()
+    if speech['available'] or speech['enabled'] or speech['speaking'] or speech['voices']:
+        raise RuntimeError('The installed app started desktop playback with an old voice preference.')
+    for route, body in [('preview', {}), ('output-test', {}), ('speak', {'text': '你好，夏鱼洛。'})]:
+        response = client.post('/api/speech/' + route, json={'generation': 0, **body})
+        if response.status_code != 410:
+            raise RuntimeError(f'The installed app did not reject retired playback route {route}.')
+    voice = client.get('/api/voice').raise_for_status().json()
+    if not voice['available'] or voice['endpoint_ms'] != 1800 or voice['running']:
+        raise RuntimeError(f'The installed app did not report its available microphone service: {voice}.')
+    return {'desktop_playback': 'removed', 'voice_input_available': True, 'endpoint_ms': voice['endpoint_ms']}
 
 
 def verify(executable, version, evidence=None):
@@ -325,14 +310,9 @@ def verify(executable, version, evidence=None):
                 automatic = window_status(user32, handle)
                 if automatic['caption'] or not automatic['topmost']:
                     raise RuntimeError('Windows launch did not enter the native desktop pet.')
-                startup_greeting = verify_startup_greeting(client)
+                startup_greeting = verify_text_greeting(client)
                 wait_for_companion(client, FIRST_LINE)
-                speech = client.get('/api/speech').raise_for_status().json()
-                if not speech['available'] or speech['engine'] != 'character':
-                    raise RuntimeError(f'The installed app did not select the bundled character voice: {speech["message"]}')
-                azure_speech = speech.get('azure_speech', {})
-                if azure_speech.get('voice_id') != 'azure-speech-xiaoyi' or azure_speech.get('ready') is not False:
-                    raise RuntimeError('The installed app did not show unconfigured Azure Speech settings.')
+                voice = verify_text_only(client)
                 change_mode(client, user32, handle, enabled=False)
                 original = window_status(user32, handle)
                 change_mode(client, user32, handle, enabled=True)
@@ -359,23 +339,7 @@ def verify(executable, version, evidence=None):
                           'floating_controls': bubbles, 'same_window_restored': True, 'started_in_pet': True,
                           'click_through': True, 'size_presets': [small, compact['logical_size'], large], **animation}
                 report['startup_greeting'] = startup_greeting
-                input_status = client.get('/api/voice').raise_for_status().json()
-                if input_status['endpoint_ms'] != 1800 or input_status['running']:
-                    raise RuntimeError('The installed voice service did not report the default with the microphone off.')
-                saved_voice = next((voice for voice in speech['voices'] if 'Zira' in voice['name']), None)
-                if saved_voice is None:
-                    saved_voice = next((voice for voice in speech['voices'] if voice['source'] == 'installed-system'
-                                        and not voice['chinese']), None)
-                if saved_voice:
-                    profile = client.post('/api/speech', json={'enabled': True, 'voice_id': saved_voice['id']}).raise_for_status().json()
-                    if profile.get('chinese_fallback') != speech['voice_name']:
-                        raise RuntimeError('The installed App did not select its bundled Chinese voice for Chinese text.')
-                    report['saved_system_voice'] = saved_voice['name']
-                report['voice_preview'] = {**verify_playback(client, '/api/speech/preview', {'voice_name': speech['voice_name']}),
-                                           'endpoint_ms': input_status['endpoint_ms']}
-                report['output_test'] = verify_playback(client, '/api/speech/output-test', {'kind': 'tone'})
-                devices = client.get('/api/speech/outputs').raise_for_status().json()
-                report['windows_playback_endpoints'] = len(devices['items'])
+                report.update(voice)
 
             stop_child(process)
             port = reserve_port()
@@ -383,15 +347,9 @@ def verify(executable, version, evidence=None):
             process = subprocess.Popen(command, **options)
             with httpx.Client(base_url=f'http://127.0.0.1:{port}', trust_env=False, timeout=5) as client:
                 wait_for_desktop(client, user32, process, version)
-                if saved_voice:
-                    profile = client.get('/api/speech').raise_for_status().json()
-                    if profile['voice_id'] != saved_voice['id']:
-                        raise RuntimeError('The Windows voice preference did not survive restarting the installed App.')
-                    report['startup_with_saved_system_voice'] = verify_startup_greeting(client)
+                report['startup_after_restart'] = verify_text_greeting(client)
                 wait_for_companion(client, FOLLOW_UP)
             report['companion_memory_after_restart'] = 'passed'
-            report['bundled_character_voice'] = 'ready'
-            report['azure_speech'] = 'available to configure; local voice selected'
             return report
         except Exception as error:
             log = directory / 'memory/desktop.log'

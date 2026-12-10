@@ -1170,218 +1170,23 @@ def test_download_update_button_checks_then_installs_inside_app(page, available,
         assert installed == [{'confirm': True}]
 
 
-def attach_speech(page, app):
-    from test_speech_api import SpeechStub
-    native = SpeechStub()
-    app.state.speech = native
-    page.evaluate('refreshSpeech()')
-    playwright_api.expect(page.locator('#reply-speech')).to_have_text('朗读：开')
-    return native
-
-
-def test_desktop_xiaoyi_selection_discloses_text_and_requires_enable_before_preview(browser_app):
-    from assistant.azure_speech import AZURE_VOICE_ID, AZURE_VOICE_NAME
-    from test_speech_api import SpeechStub
-
-    class Speech(SpeechStub):
-        def __init__(self):
-            super().__init__()
-            self.enabled = False
-            self.consents = []
-
-        def status(self):
-            return {**super().status(), 'voice_name': AZURE_VOICE_NAME if self.consents else '系统中文声音',
-                    'voices': [{'id': 'system-zh', 'name': '系统中文声音'}, {'id': AZURE_VOICE_ID, 'name': AZURE_VOICE_NAME}],
-                    'azure_speech': {'voice_id': AZURE_VOICE_ID, 'ready': True, 'message': '已读取 Azure Speech 配置。'}}
-
-        def configure(self, enabled, voice_id=None, *, rate=None, volume=None, confirm_azure=False):
-            assert enabled and confirm_azure and voice_id == AZURE_VOICE_ID
-            self.consents.append(voice_id)
-            self.enabled, self.voice_id = enabled, voice_id
-            self.generation += 1
-
+def test_desktop_chat_is_text_only_and_hides_playback_controls(browser_app):
     _, app = browser_app
-    native = Speech()
     app.state.presentation = 'desktop'
     app.state.native_window_open = True
-    app.state.greeting_claimed = True
-    app.state.speech = native
     with browser_room(browser_app) as page:
+        calls = []
+        page.on('request', lambda request: calls.append(request.url) if '/api/speech' in request.url else None)
         page.locator('[data-view="settings"]').click()
-        page.locator('#speech-profile-details summary').click()
-        playwright_api.expect(page.locator('#speech-azure')).to_contain_text('发送给微软')
-        page.locator('#speech-voice').select_option(AZURE_VOICE_ID)
-        playwright_api.expect(page.locator('#speech-profile-preview')).to_be_disabled()
-        playwright_api.expect(page.locator('#speech-profile-save')).to_have_text('启用微软晓伊')
-        assert not native.consents and not native.calls
-        page.locator('#speech-profile-save').click()
-        playwright_api.expect(page.locator('#speech-profile-preview')).to_be_enabled()
-        assert native.consents == [AZURE_VOICE_ID] and not native.calls
-        page.locator('#speech-profile-preview').click()
-        playwright_api.expect(page.locator('#speech-profile-stop')).to_be_enabled()
-        assert len(native.calls) == 1 and native.calls[0][0].startswith('你好，我是夏鱼洛。')
-
-
-def test_reply_speech_automatically_reads_new_answer_without_microphone_and_not_history(page, browser_app):
-    _, app = browser_app
-    native = attach_speech(page, app)
-    page.locator('#prompt').fill('你好')
-    page.locator('#send').click()
-    playwright_api.expect(page.locator('.message.assistant .message-body').last).to_have_text('你好，这是流式回复。')
-    playwright_api.expect(page.locator('#stop')).to_be_hidden()
-    playwright_api.expect(page.locator('#stop-speaking')).to_be_visible()
-    assert native.calls and len(native.calls) == 1
-    assert native.calls[0][0] == '你好，这是流式回复。'
-    assert app.state.voice is None
-    page.evaluate('syncViews()')
-    page.reload()
-    page.locator('[data-view="chat"]').click()
-    playwright_api.expect(page.locator('#reply-speech')).to_have_text('朗读：开')
-    playwright_api.expect(page.locator('#messages')).to_contain_text('你好，这是流式回复。')
-    assert len(native.calls) == 1
-
-
-def test_desktop_room_shows_playback_failure_and_can_preview_without_auto_reading(browser_app):
-    from test_speech_api import SpeechStub
-
-    class Speech(SpeechStub):
-        output_id = None
-
-        def status(self):
-            return {**super().status(), 'voice_name': 'Microsoft Zira Desktop', 'chinese_fallback': '夏鱼洛 · 清亮普通话',
-                    'output_error': '' if self.output_id else 'Windows 没有可用的默认音频输出。'}
-
-        def outputs(self):
-            return {'selected': self.output_id, 'items': [{'id': 'c' * 24, 'name': '我的耳机',
-                'host': 'Windows WASAPI', 'default': False, 'selectable': True}]}
-
-        def configure_output(self, device):
-            self.output_id = device
-            return self.stop()
-
-    _, app = browser_app
-    native = Speech()
-    native.enabled = False
-    app.state.presentation = 'desktop'
-    app.state.native_window_open = True
-    app.state.greeting_claimed = True
-    app.state.speech = native
-    with browser_room(browser_app) as page:
-        playwright_api.expect(page.locator('#room-speech-issue')).to_have_text('Windows 没有可用的默认音频输出。')
-        page.get_by_role('button', name='试听声音').click()
-        playwright_api.expect(page.locator('#room-stop-speaking')).to_be_visible()
-        assert native.calls == [('你好，我是夏鱼洛。你说完，我就接着回答。', 'preview', 0)]
-        assert not native.enabled
-        page.locator('[data-view="settings"]').click()
-        page.locator('#speech-device').select_option('c' * 24)
-        playwright_api.expect(page.locator('#speech-device')).to_be_enabled()
-        assert native.output_id == 'c' * 24
-        playwright_api.expect(page.locator('#speech-device')).to_have_value('c' * 24)
-        playwright_api.expect(page.locator('#speech-profile-status')).to_contain_text('中文使用 夏鱼洛 · 清亮普通话')
-        page.get_by_role('button', name='测试播放设备').click()
-        playwright_api.expect(page.locator('#speech-profile-stop')).to_be_enabled()
-        assert native.calls[-1] == ('播放设备测试', 'output-test', native.generation)
-        assert not native.enabled
-
-
-def test_reply_speech_stop_and_switch_are_independent_of_microphone(page, browser_app):
-    _, app = browser_app
-    native = attach_speech(page, app)
-    native.speaking = True
-    page.evaluate('refreshSpeech()')
-    page.locator('#stop-speaking').click()
-    playwright_api.expect(page.locator('#stop-speaking')).to_be_hidden()
-    assert not native.speaking and native.enabled
-    page.locator('#reply-speech').click()
-    playwright_api.expect(page.locator('#reply-speech')).to_have_attribute('aria-pressed', 'false')
-    page.locator('#prompt').fill('静音问题')
-    page.locator('#send').click()
-    playwright_api.expect(page.locator('.message.assistant .message-body').last).to_have_text('你好，这是流式回复。')
-    playwright_api.expect(page.locator('#stop')).to_be_hidden()
-    assert not native.calls and not native.enabled and app.state.voice is None
-    page.locator('[data-view="settings"]').click()
-    page.locator('#reply-speech-setting').click()
-    playwright_api.expect(page.locator('#reply-speech-setting')).to_be_checked()
-    assert native.enabled
-
-
-@pytest.mark.parametrize('kind', ['incomplete', 'error', 'pending'])
-def test_reply_speech_never_reads_unsuccessful_or_pending_replies(page, browser_app, kind):
-    _, app = browser_app
-    native = attach_speech(page, app)
-    packets = [{'type': 'text', 'text': '未完成的内容'}]
-    if kind == 'error': packets.append({'type': 'error', 'message': '本轮失败'})
-    if kind == 'pending':
-        packets.extend([{'type': 'action', 'action': {'id': 'fixture', 'tool': 'remember',
-            'title': '保存记忆', 'arguments': {'tier': 'second', 'kind': 'fact', 'content': '测试'}}}, {'type': 'done'}])
-    page.route('**/api/chat', lambda route: route.fulfill(content_type='text/event-stream',
-        body=''.join('data: ' + json.dumps(item) + '\n\n' for item in packets)))
-    page.locator('#prompt').fill('测试停止或待确认')
-    page.locator('#send').click()
-    if kind == 'pending':
-        playwright_api.expect(page.locator('.action-card')).to_be_visible()
-    else:
-        playwright_api.expect(page.locator('.message.assistant.error')).to_be_visible()
-    playwright_api.expect(page.locator('#stop')).to_be_hidden()
-    assert native.calls == []
-
-
-def test_reply_speech_failure_preserves_successful_text_and_session_switch_stops_audio(page, browser_app):
-    _, app = browser_app
-    native = attach_speech(page, app)
-    native.fail = RuntimeError('private driver error')
-    refreshes = []
-    hold_refresh = True
-
-    def hold_session_refresh(route):
-        if hold_refresh and route.request.method == 'GET':
-            refreshes.append(route)
-        else:
-            route.continue_()
-
-    page.route('**/api/sessions', hold_session_refresh)
-    page.locator('#prompt').fill('朗读失败仍然显示回复')
-    with page.expect_request(lambda request: request.method == 'GET' and request.url.endswith('/api/sessions')):
+        playwright_api.expect(page.locator('#voice-start')).to_be_visible()
+        assert page.locator('#speech-personalization, #reply-speech-setting').count() == 0
+        page.locator('[data-view="chat"]').click()
+        assert page.locator('#reply-speech, #stop-speaking').count() == 0
+        page.locator('#prompt').fill('回复请用文字')
         page.locator('#send').click()
-    playwright_api.expect(page.locator('.message.assistant .message-body').last).to_have_text('你好，这是流式回复。')
-    playwright_api.expect(page.locator('#stop')).to_be_hidden()
-    playwright_api.expect(page.locator('.message.assistant .message-body').last).to_have_text('你好，这是流式回复。')
-    assert page.locator('.message.assistant.error').count() == 0
-    playwright_api.expect(page.locator('#toast')).to_contain_text('文字回复已完成')
-    new_chat = page.locator('#new-chat')
-    playwright_api.expect(new_chat).to_be_disabled()
-    assert refreshes
-    hold_refresh = False
-    for refresh in refreshes:
-        refresh.continue_()
-    playwright_api.expect(new_chat).to_be_enabled()
-    native.speaking = True
-    previous = native.generation
-    new_chat.click()
-    playwright_api.expect(page.locator('#welcome')).to_be_visible()
-    assert not native.speaking and native.generation > previous
-
-
-def test_reply_speech_off_then_on_during_generation_never_reads_old_reply(page, browser_app):
-    _, app = browser_app
-    native = attach_speech(page, app)
-    # Hold the chat request after it has captured its speech generation.
-    # The toggles must finish before the current answer can finish streaming.
-    pending = []
-    page.route('**/api/chat', lambda route: pending.append(route))
-    page.locator('#prompt').fill('回复时关闭再开启声音')
-    with page.expect_request('**/api/chat'):
-        page.locator('#send').click()
-    playwright_api.expect(page.locator('#stop')).to_be_visible()
-    page.locator('#reply-speech').click()
-    playwright_api.expect(page.locator('#reply-speech')).to_have_attribute('aria-pressed', 'false')
-    page.locator('#reply-speech').click()
-    playwright_api.expect(page.locator('#reply-speech')).to_have_attribute('aria-pressed', 'true')
-    assert len(pending) == 1
-    pending[0].continue_()
-    playwright_api.expect(page.locator('.message.assistant .message-body').last).to_have_text('你好，这是流式回复。')
-    playwright_api.expect(page.locator('#stop')).to_be_hidden()
-    assert native.enabled and not native.calls
+        playwright_api.expect(page.locator('.message.assistant .message-body').last).to_have_text('你好，这是流式回复。')
+        playwright_api.expect(page.locator('#stop')).to_be_hidden()
+        assert not calls
 
 
 def test_startup_history_restore_does_not_override_user_navigation(page, browser_app):

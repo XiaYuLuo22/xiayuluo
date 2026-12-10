@@ -6,7 +6,7 @@ import sys
 import time
 import zipfile
 from queue import Queue
-from threading import Event, Thread
+from threading import Event
 from types import SimpleNamespace
 
 import httpx
@@ -166,10 +166,9 @@ def test_running_voice_uses_no_wake_gate_and_revokes_when_ended(monkeypatch, tim
     monkeypatch.setattr('assistant.voice_audio.webrtcvad.Vad',
                         lambda _: SimpleNamespace(is_speech=lambda frame, rate: bool(frame[0])))
     voice = DesktopVoice('http://127.0.0.1:12345', 'fixture', platform='win32')
-    voice._speak = lambda text, **_: calls.append(('speak', text))
     voice._run()
     assert replies == phrases[:-1]
-    assert calls.count(('speak', '星期五')) == 1
+    assert calls.count('pause microphone') == len(phrases)
     if timeout_first:
         assert ('resumed', '等待 Codex 首段正文超时，本轮已停止。') in calls
     assert 0 <= voice.startup_timing['device_open_ms'] <= voice.startup_timing['first_audio_ms']
@@ -264,65 +263,6 @@ def test_voice_is_opt_in_and_unavailable_on_cloud():
         voice.start()
     voice.stop()
     assert voice.stop_event.is_set()
-
-
-def test_voice_reuses_speaker_and_muted_speech_never_stops_microphone():
-    calls = []
-
-    class Muted:
-        def set_activity_callback(self, callback):
-            self.callback = callback
-
-        def say(self, text, *, source):
-            calls.append((text, source))
-            raise ValueError('回复朗读已关闭。')
-
-        def stop(self, source=None):
-            calls.append(('stop', source))
-
-    shared = Muted()
-    voice = DesktopVoice('http://127.0.0.1:12345', 'fixture', speech=shared)
-    voice._speak('只显示文字')
-    assert not voice.stop_event.is_set()
-    assert voice.status()['reply_audio_error'] and '回复朗读已关闭' in voice.status()['reply_audio']
-    assert calls == [('只显示文字', 'voice')]
-    voice.stop()
-    assert calls[-1] == ('stop', 'voice')
-
-
-def test_external_chat_playback_pauses_and_flushes_asr_then_resumes():
-    voice = DesktopVoice('http://127.0.0.1:12345', 'fixture')
-    samples = Queue()
-    samples.put(b'old buffered audio')
-    paused, finished = Event(), Event()
-    calls = []
-    stream = SimpleNamespace(stop=lambda: (calls.append('stop'), paused.set()), start=lambda: calls.append('start'))
-    voice._speech_activity(True)
-    worker = Thread(target=lambda: (voice._pause_for_playback(stream, samples, lambda: calls.append('reset')), finished.set()))
-    worker.start()
-    assert paused.wait(2)
-    assert samples.empty()
-    samples.put(b'possible speaker tail')
-    voice._speech_activity(False)
-    assert finished.wait(2)
-    worker.join(2)
-    assert samples.empty() and calls == ['stop', 'reset', 'reset', 'start']
-    assert voice.phase == 'listening' and not voice.stop_event.is_set()
-
-
-def test_stopping_microphone_during_playback_never_restarts_it():
-    voice = DesktopVoice('http://127.0.0.1:12345', 'fixture')
-    calls = []
-    paused = Event()
-    stream = SimpleNamespace(stop=lambda: paused.set(), start=lambda: calls.append('unexpected restart'))
-    voice._speech_activity(True)
-    worker = Thread(target=lambda: voice._pause_for_playback(stream, Queue(), lambda: None))
-    worker.start()
-    assert paused.wait(2)
-    voice.stop()
-    worker.join(2)
-    voice._speech_activity(False)
-    assert not worker.is_alive() and not calls
 
 
 def test_voice_routes_auth_confirmation_and_no_mobile_access(client_factory):

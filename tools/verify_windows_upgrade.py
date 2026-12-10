@@ -52,6 +52,14 @@ def verify(old, new, baseline):
         saved_line = '我想折一条蓝色纸船。' if version(baseline) >= (0, 1, 32) else None
 
         install(old, program, training, 'baseline')
+        legacy_voice = program / '_internal/assistant/character-voice-model'
+        old_voice_files = list(legacy_voice.glob('*'))
+        if old_voice_files:
+            unrecognized = legacy_voice / 'user-fixture.txt'
+            unrecognized.write_text('User file in the app directory.', encoding='utf-8')
+        voice_profile = user_data / 'speech.json'
+        voice_settings = b'{"schema":1,"enabled":true,"voice_id":"azure-speech-xiaoyi"}'
+        voice_profile.write_bytes(voice_settings)
         memory = MemoryStore(user_data / 'memory.sqlite3')
         try:
             session = memory.create_session()['id']
@@ -88,6 +96,12 @@ def verify(old, new, baseline):
         install(new, program, training, 'candidate')
         trace('Start and inspect the installed candidate')
         new_result = smoke(command, __version__, data_dir=user_data, training_dir=training, check=check)
+        if any(asset.exists() for asset in old_voice_files):
+            raise RuntimeError('Overinstall left behind an old bundled text-to-speech model file.')
+        if old_voice_files and unrecognized.read_text(encoding='utf-8') != 'User file in the app directory.':
+            raise RuntimeError('Overinstall modified an unrecognized file during old model cleanup.')
+        if voice_profile.read_bytes() != voice_settings:
+            raise RuntimeError('Overinstall modified the old user voice settings.')
         database = sqlite3.connect(user_data / 'memory.sqlite3')
         try:
             companion = database.execute('SELECT message, next_topic FROM companion_history LIMIT 1').fetchone()
@@ -105,6 +119,7 @@ def verify(old, new, baseline):
             'saved_history_and_memory': 'passed', 'training_sha256': 'passed',
             'companion_history_schema': 'passed', 'companion_history_retained': bool(saved_line),
             'temporary_memory_reset_after_restart': True, 'desktop_pet_assets_sha256': hashes,
+            'old_voice_assets_removed': len(old_voice_files), 'saved_voice_settings_unchanged': True,
             'scope': 'Windows hosted runner, manual EXE overinstall, isolated fixture data'}
 
 

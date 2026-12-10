@@ -14,7 +14,6 @@ def run():
         if smoke and getattr(sys, 'frozen', False):
             import sounddevice  # Verify the bundled PortAudio DLL without opening any device.
             import vosk
-            from assistant.character_voice import CharacterVoice
             from assistant.voice import model_directory
             from assistant.voice_audio import ASR_RATE, PcmFrames, VoskPhrase, sensevoice_decoder
 
@@ -27,10 +26,6 @@ def run():
             decode = sensevoice_decoder(model_directory().parent / 'sensevoice-model')
             if not isinstance(decode(b''.join(frames)), str):
                 raise RuntimeError('Packaged SenseVoice final decoding failed.')
-            character = CharacterVoice()
-            samples = character.render('你好，我是夏鱼洛。')
-            if not character.sample_rate <= len(samples) <= character.sample_rate * 8 or not (abs(samples).max() > .025):
-                raise RuntimeError('The packaged character voice did not synthesize audible speech.')
         return main()
     except BaseException:
         # This diagnostic is only for an isolated build smoke run. Normal user

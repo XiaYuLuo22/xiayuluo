@@ -4,14 +4,11 @@ from contextlib import suppress
 import json
 from pathlib import Path
 import sys
-from threading import Event
-from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
 from conftest import events
 from test_proactive_api import enable_fixture
-from test_speech_api import attach
 from test_tools import FakeDesktop
 
 
@@ -195,10 +192,9 @@ def test_input_hint_is_local_boolean_only_and_expires_without_recording_drafts(c
     assert client.get('/api/memories').json()['items'] == []
 
 
-def test_proactive_audio_once_off_stops_and_event_reads_do_not_replay(client_factory):
+def test_proactive_message_is_published_as_text_once(client_factory):
     client, _ = client_factory()
     observer, now = native(client)
-    speech = attach(client)
 
     async def plan(*args):
         return {'kind': 'comment', 'message': '这一小步看起来清楚多了。'}
@@ -208,12 +204,10 @@ def test_proactive_audio_once_off_stops_and_event_reads_do_not_replay(client_fac
     observer.set_enabled(True)
     now[0] = 3
     client.portal.call(observer.tick)
-    assert speech.calls == [('这一小步看起来清楚多了。', 'proactive', 0)]
-    client.get('/api/proactive/events')
-    client.get('/api/proactive/events')
-    assert len(speech.calls) == 1
+    result = client.get('/api/proactive/events').raise_for_status().json()
+    assert [item['message'] for item in result['events']] == ['这一小步看起来清楚多了。']
+    assert client.get('/api/proactive/events', params={'after': result['cursor']}).json()['events'] == []
     assert client.post('/api/proactive', json={'enabled': False}).status_code == 200
-    assert not speech.speaking
 
 
 @pytest.mark.parametrize('scope', ['same', 'other', 'expired'])
@@ -241,35 +235,3 @@ def test_reply_can_reference_recent_question_only_in_same_session_and_ram_lifeti
     assert ('INITIATIVE_FIXTURE' in records[0]['messages'][0]['content']) is (scope == 'same')
     assert 'INITIATIVE_FIXTURE' not in client.get('/api/memories').text
     assert 'INITIATIVE_FIXTURE' not in client.get(f'/api/sessions/{session}').text
-
-
-def test_late_proactive_audio_does_not_play_after_off(client_factory, monkeypatch):
-    client, _ = client_factory()
-    observer, now = native(client)
-    speech = attach(client)
-    entered, release = Event(), Event()
-    original = asyncio.to_thread
-
-    async def delayed(function, *args, **kwargs):
-        if function.__name__ == 'enqueue_proactive_speech':
-            entered.set()
-            await original(release.wait, 3)
-        return await original(function, *args, **kwargs)
-
-    async def plan(*args):
-        return {'kind': 'comment', 'message': '过期的话不应播出。'}
-
-    observer.planner.plan = plan
-    observer.capture = lambda: {'width': 80, 'height': 80, 'png': b'fixture', 'fingerprint': 'one'}
-    observer.set_enabled(True)
-    now[0] = 3
-    monkeypatch.setattr('assistant.server.asyncio.to_thread', delayed)
-    with ThreadPoolExecutor(max_workers=1) as worker:
-        future = worker.submit(client.portal.call, observer.tick)
-        try:
-            assert entered.wait(2)
-            assert client.post('/api/proactive', json={'enabled': False}).status_code == 200
-        finally:
-            release.set()
-        future.result(timeout=4)
-    assert not speech.calls
