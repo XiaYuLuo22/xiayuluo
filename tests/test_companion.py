@@ -5,7 +5,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from assistant.companion import Companion, PetPreferences
+from assistant.companion import Companion, PetPreferences, casual_greeting
+from assistant.memory import MemoryStore
+from assistant.pet_region import validate_runs
+
+
+@pytest.mark.parametrize(('hour', 'expected'), [(8, '早呀，见到你啦。'), (13, '嗨，回来啦。'), (21, '晚上好呀，回来啦。')])
+def test_greeting_uses_local_time(hour, expected):
+    assert casual_greeting(hour) == expected
 
 
 def test_size_only_profiles_keep_companionship_enabled_and_saved_choice_survives_restart(tmp_path):
@@ -18,10 +25,6 @@ def test_size_only_profiles_keep_companionship_enabled_and_saved_choice_survives
     assert not restored.companion
     restored.save(companion=True)
     assert PetPreferences(tmp_path).companion
-from assistant.memory import MemoryStore
-from assistant.pet_region import validate_runs
-
-
 @pytest.mark.asyncio
 async def test_companion_continues_without_input_using_its_model_motion(tmp_path, store):
     time = [0.0]
@@ -56,6 +59,7 @@ async def test_companion_continues_without_input_using_its_model_motion(tmp_path
     await companion.task
     utterances.append(companion.status()['last']['message'])
     assert requests[1] == {'recent_utterances': utterances[:1], 'possible_next_topic': '窗边的花'}
+    assert companion.next_at == time[0] + Companion.QUIET_INTERVAL
     preferences.save(companion=False, size='small')
     await companion.interrupt(clear=True)
     time[0] += Companion.INTERVAL * 2
@@ -70,7 +74,8 @@ async def test_companion_continues_without_input_using_its_model_motion(tmp_path
 async def test_companion_resumes_after_restart_without_repeating_or_saving_silence(tmp_path):
     path = tmp_path / 'memory.sqlite3'
     said = '我想折一条蓝色纸船。'
-    replies = iter([(said, '纸船'), (said, '纸船'), ('  ', '安静一会儿'), ('纸船可以放在窗边。', '窗边')])
+    replies = iter([(said, '纸船'), ('我想折一条蓝色纸船！', '纸船'), ('  ', '安静一会儿'),
+                    ('纸船可以放在窗边。', '窗边')])
     requests = []
     preferences = PetPreferences(tmp_path)
     codex = SimpleNamespace(lock=asyncio.Lock(), available=lambda: (True, ''))
@@ -109,6 +114,52 @@ async def test_companion_resumes_after_restart_without_repeating_or_saving_silen
         assert restored.status()['last']['message'] == '纸船可以放在窗边。'
         assert [line['message'] for line in reopened.recent_companion()] == [said, '纸船可以放在窗边。']
         assert not reopened.sessions() and not reopened.list()
+
+
+@pytest.mark.asyncio
+async def test_idle_chat_uses_persistent_style_summary_and_waits_on_service_script(tmp_path):
+    requests = []
+    preferences = PetPreferences(tmp_path)
+    codex = SimpleNamespace(lock=asyncio.Lock(), available=lambda: (True, ''))
+
+    class Engine:
+        def __init__(self, *_):
+            pass
+
+        async def events(self, prompt):
+            requests.append(json.loads(prompt))
+            yield {'type': 'text', 'text': '{"message":"您好！有什么可以帮您？","motion":"wave","next_topic":""}'}
+
+    clock = lambda: 10.0
+    path = tmp_path / 'memory.sqlite3'
+    with closing(MemoryStore(path)) as memory:
+        companion = Companion(None, preferences, codex, memory=memory, ready=lambda: True,
+                              can_begin=lambda: True, engine_factory=Engine, clock=clock)
+        session = memory.create_session()['id']
+        text = '楼下的蓝色小茶馆开门啦！'
+        memory.append(session, 'user', text)
+        for _ in range(30):
+            companion.learn_chat(text)
+        assert companion.next_at == clock() + Companion.INTERVAL
+        assert memory.delete_session(session)
+        preferences.save(companion=False)
+        for _ in range(24):
+            companion.learn_chat('这段话超过了二十四个汉字，因此会改变统计结果，只在开关开启时采用。')
+        preferences.save(companion=True)
+
+    with closing(MemoryStore(path)) as restored:
+        assert restored.db.execute('SELECT count(*) FROM companion_style').fetchone()[0] == 24
+        companion = Companion(None, preferences, codex, memory=restored, ready=lambda: True,
+                              can_begin=lambda: True, engine_factory=Engine, clock=clock)
+        companion.next_at = 0
+        companion.tick()
+        await companion.task
+        assert requests == [{'recent_utterances': [], 'possible_next_topic': '',
+                             'conversation_style': {'length': '偏短', 'tone': '轻松，偶尔带语气词'}}]
+        assert not companion.status()['last']['message'] and not restored.recent_companion()
+        assert companion.next_at == clock() + Companion.QUIET_INTERVAL
+        restored.clear()
+        assert restored.companion_style() is None
 
 
 @pytest.mark.asyncio

@@ -115,7 +115,7 @@ def test_native_text_greeting_claimed_once_and_never_saved(client_factory):
     request_native_launch(client)
     greeting = claim_startup_greeting(client)
     assert greeting['greeting']['id'] == 'startup' and not greeting['pending']
-    assert '夏鱼洛' in greeting['greeting']['message']
+    assert greeting['greeting']['message'] in {'早呀，见到你啦。', '嗨，回来啦。', '晚上好呀，回来啦。'}
     assert client.get('/api/greeting').json()['phase'] == 'text'
     assert client.post('/api/greeting').json() == {'greeting': None, 'pending': False}
     assert not records and client.get('/api/sessions').json() == []
@@ -138,6 +138,25 @@ def test_user_question_suppresses_delayed_startup_greeting(client_factory):
     assert events(client.post('/api/chat', json={'session_id': session, 'message': '你好'}))[-1]['type'] == 'done'
     request_native_launch(client)
     assert not client.post('/api/greeting').json()['greeting']
+
+
+def test_companion_style_learns_from_native_text_chat_only(client_factory):
+    client, _ = client_factory()
+    session = client.post('/api/sessions').json()['id']
+    lines = ('我回来啦！', '今天挺开心呀。', '待会儿再聊两句吧。')
+    app = client.app
+    for text in lines:
+        assert events(client.post('/api/chat', json={'session_id': session, 'message': text}))[-1]['type'] == 'done'
+    assert app.state.memory.companion_style() is None
+
+    request_native_launch(client)
+    app.state.resize_desktop_pet = lambda *_: None
+    for text in lines:
+        assert events(client.post('/api/chat', json={'session_id': session, 'message': text}))[-1]['type'] == 'done'
+    learned = {'length': '偏短', 'tone': '轻松，偶尔带语气词'}
+    assert app.state.memory.companion_style() == learned
+    assert client.delete(f'/api/sessions/{session}').json()['deleted']
+    assert app.state.memory.companion_style() == learned
 
 
 def test_new_chat_awaits_background_lock_cleanup_before_codex(client_factory):

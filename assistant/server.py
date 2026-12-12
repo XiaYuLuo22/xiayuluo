@@ -28,7 +28,7 @@ from .cloud_tasks import CloudTaskWorker
 from .update_startup import StartupBackgroundGate
 from .autonomy import AutonomyController
 from .autonomy_planner import AutonomyPlanner
-from .companion import Companion, PetPreferences
+from .companion import Companion, PetPreferences, casual_greeting
 from .visual_loop import VisualLoop
 from .visual_capture import MSSFrameSource
 from .voice_consent import VoiceConsents
@@ -378,7 +378,7 @@ def create_app(settings=None, *, memory=None, transport=None):
         if not native_control_ready():
             return
         if not app.state.greeting_claimed and not active_sessions:
-            app.state.startup_greeting = {'id': 'startup', 'message': '你好，我是夏鱼洛。很高兴见到你。'}
+            app.state.startup_greeting = {'id': 'startup', 'message': casual_greeting(time.localtime().tm_hour)}
             app.state.greeting_phase = 'text'
         else:
             app.state.greeting_phase = 'cancelled'
@@ -1412,6 +1412,10 @@ def create_app(settings=None, *, memory=None, transport=None):
         await reserve(body.session_id)
         automatic = automation.automatic
         memory.append(body.session_id, "user", body.message)
+        if (owner == 'desktop' and not voice_authorized and body.mode == 'chat'
+                and not body.screenshot_id and not mouse.is_request(body.message)
+                and companion_ready()):
+            app.state.companion.learn_chat(body.message)
 
         async def run():
             parts = []

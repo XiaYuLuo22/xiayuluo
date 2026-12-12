@@ -54,6 +54,9 @@ class MemoryStore:
                 CREATE TABLE IF NOT EXISTS companion_history (
                     id INTEGER PRIMARY KEY, message TEXT NOT NULL, next_topic TEXT NOT NULL, created_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS companion_style (
+                    id INTEGER PRIMARY KEY, short INTEGER NOT NULL, casual INTEGER NOT NULL
+                );
                 CREATE TEMP TABLE temporary_messages (
                     id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL
                 );
@@ -123,6 +126,21 @@ class MemoryStore:
             rows = self.db.execute("SELECT * FROM companion_history ORDER BY id DESC LIMIT 4").fetchall()
         return [dict(row) for row in reversed(rows)]
 
+    def remember_companion_style(self, *, short, casual):
+        """Keep recent style observations without copying the message text."""
+        with self.lock, self.db:
+            row = self.db.execute("INSERT INTO companion_style(short, casual) VALUES (?, ?)", (short, casual))
+            self.db.execute("DELETE FROM companion_style WHERE id <= ?", (row.lastrowid - 24,))
+
+    def companion_style(self):
+        with self.lock:
+            count, short, casual = self.db.execute(
+                "SELECT count(*), sum(short), sum(casual) FROM companion_style").fetchone()
+        if count < 3:
+            return None
+        return {'length': '偏短' if short * 2 >= count else '适中',
+                'tone': '轻松，偶尔带语气词' if casual * 3 >= count else '随和直白'}
+
     def recall_companion(self, query):
         """Find related earlier lines while keeping the latest spoken context."""
         keywords = sorted(terms(query[:160]), key=lambda word: (-len(word), word))[:24]
@@ -185,6 +203,7 @@ class MemoryStore:
             self.db.execute("DELETE FROM memories")
             self.db.execute("DELETE FROM temporary_messages")
             self.db.execute("DELETE FROM companion_history")
+            self.db.execute("DELETE FROM companion_style")
         with self.lock:
             self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             self.db.execute("VACUUM")

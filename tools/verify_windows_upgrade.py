@@ -75,6 +75,9 @@ def verify(old, new, baseline):
                 # Start with the database schema used before the companion archive.
                 with memory.db:
                     memory.db.execute('DROP TABLE companion_history')
+            if version(baseline) < (0, 1, 42):
+                with memory.db:
+                    memory.db.execute('DROP TABLE companion_style')
         finally:
             memory.close()
 
@@ -107,6 +110,9 @@ def verify(old, new, baseline):
             companion = database.execute('SELECT message, next_topic FROM companion_history LIMIT 1').fetchone()
             if companion != ((saved_line, '纸船') if saved_line else None):
                 raise RuntimeError('The overinstalled app did not preserve the companion archive.')
+            style_columns = {column[1] for column in database.execute('PRAGMA table_info(companion_style)')}
+            if not {'short', 'casual'} <= style_columns:
+                raise RuntimeError('The overinstalled app did not initialize companion style storage.')
         finally:
             database.close()
         source = Path(__file__).parents[1] / 'assistant/static/pet'
@@ -118,6 +124,7 @@ def verify(old, new, baseline):
     return {'baseline': baseline, 'candidate': __version__, 'same_install_directory': True,
             'saved_history_and_memory': 'passed', 'training_sha256': 'passed',
             'companion_history_schema': 'passed', 'companion_history_retained': bool(saved_line),
+            'companion_style_schema': 'passed',
             'temporary_memory_reset_after_restart': True, 'desktop_pet_assets_sha256': hashes,
             'old_voice_assets_removed': len(old_voice_files), 'saved_voice_settings_unchanged': True,
             'scope': 'Windows hosted runner, manual EXE overinstall, isolated fixture data'}

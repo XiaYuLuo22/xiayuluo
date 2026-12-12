@@ -166,7 +166,8 @@ def test_window_shown_publishes_text_before_automatic_microphone_attempt(tmp_pat
         assert microphone_opened.wait(3)
         service.on_window_shown()
         service.stop()
-        assert seen == [{'id': 'startup', 'message': '你好，我是夏鱼洛。很高兴见到你。'}]
+        assert len(seen) == 1 and seen[0]['id'] == 'startup'
+        assert seen[0]['message'] in {'早呀，见到你啦。', '嗨，回来啦。', '晚上好呀，回来啦。'}
         assert not hasattr(service.app.state, 'speech')
         assert profile.read_bytes() == original
     finally:
