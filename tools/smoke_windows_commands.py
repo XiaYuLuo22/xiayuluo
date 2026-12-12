@@ -63,9 +63,14 @@ def verify_native(directory):
         deadline = monotonic() + 8
         while monotonic() < deadline and dialog.poll() is None:
             window = win32gui.GetForegroundWindow()
-            if window and win32process.GetWindowThreadProcessId(window)[1] == dialog.pid:
-                handle = win32gui.GetDlgItem(window, 1)
-                if handle:
+            if (window and win32process.GetWindowThreadProcessId(window)[1] == dialog.pid
+                    and win32gui.GetClassName(window) == '#32770'
+                    and win32gui.GetWindowText(window) == 'Xiayuluo fixture'):
+                children = []
+                win32gui.EnumChildWindows(window, lambda handle, _: children.append(handle) or True, None)
+                handle = next((child for child in children if win32gui.IsWindowVisible(child)
+                               and win32gui.GetClassName(child) == 'Button'), None)
+                if handle is not None:
                     left, top, right, bottom = win32gui.GetWindowRect(handle)
                     point = ((left + right) // 2, (top + bottom) // 2)
                     source = WindowsButtons()
