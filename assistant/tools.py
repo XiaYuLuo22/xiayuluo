@@ -178,7 +178,7 @@ class Desktop:
 
         pythoncom.CoInitialize()
         try:
-            Dispatch('Shell.Application').MinimizeAll()
+            Dispatch('Shell.Application').ToggleDesktop()
         except pythoncom.com_error as error:
             raise ValueError('Windows 无法执行显示桌面，请检查资源管理器是否正在运行。') from error
         finally:

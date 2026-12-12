@@ -112,6 +112,8 @@ def verify(directory):
 
             packets = send()
             if native:
+                first = next(packet['task_result'] for packet in packets if 'task_result' in packet)
+                assert first['state'] == 'verified', first
                 repeated = next(packet['task_result'] for packet in send() if 'task_result' in packet)
                 assert repeated == {'state': 'verified', 'message': 'Windows 桌面已在前台。'}, repeated
             return packets
@@ -127,17 +129,19 @@ def verify(directory):
 
     try:
         with ThreadPoolExecutor(max_workers=1) as pool:
-            packets = run(pool, app)
-            window.deiconify()
-            window.lift()
-            window.focus_force()
-            window.update()
-            assert not app.state.desktop.wait_for_windows_desktop(timeout=0), 'Expected the fixture to retake focus.'
+            assert not app.state.desktop.wait_for_windows_desktop(timeout=0), 'Expected the fixture to have focus.'
             native = fixture(directory / 'native')
             native.state.presentation, native.state.native_window_open = 'desktop', True
             native.state.mouse_learning.enabled = False
             native.state.mouse_planner.plan = forbid_network
             native_packets = run(pool, native, native=True)
+            shell.ToggleDesktop()  # Restore the fixture before exercising the visual path.
+            window.deiconify()
+            window.lift()
+            window.focus_force()
+            window.update()
+            assert not app.state.desktop.wait_for_windows_desktop(timeout=0), 'Expected the fixture to retake focus.'
+            packets = run(pool, app)
         assert clicks == [(x, y)] and len(plans) == 1 and not errors, (clicks, plans, errors)
         result = next(packet['task_result'] for packet in packets if 'task_result' in packet)
         timing = next(packet['timing'] for packet in packets if packet.get('timing', {}).get('stage') == 'tool')
@@ -150,7 +154,7 @@ def verify(directory):
                 'blocked_with_mouse_off': True, 'fresh_plans': len(plans), 'delivered_clicks': len(clicks),
                 'shell_action': 'Shell.Application.ToggleDesktop called by the fixture', 'tool': timing,
                 'desktop_result': result, 'screen_size': plans[0], 'native_tool': native_timing,
-                'native_shell_action': 'Shell.Application.MinimizeAll', 'native_result': native_result,
+                'native_shell_action': 'Shell.Application.ToggleDesktop', 'native_result': native_result,
                 'already_on_desktop_verified': True}
     finally:
         window.destroy()
