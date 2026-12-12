@@ -6,6 +6,7 @@ from threading import Event
 import pytest
 
 from assistant.config import Settings
+from assistant.mouse_learning import Button
 from conftest import events
 from test_mobile import pair, phone
 from test_tools import FakeDesktop
@@ -140,6 +141,59 @@ def test_desktop_command_without_turn_grant_never_falls_through_to_chat(client_f
     assert response.status_code == 422
     assert not records and not calls and not driver.clicks
     assert client.get(f'/api/sessions/{session}').json()['messages'] == []
+
+
+@pytest.mark.parametrize('visible', [True, False])
+def test_native_desktop_command_uses_windows_state_without_screenshot_or_chat(client_factory, monkeypatch, visible):
+    client, records = client_factory(approval_mode='auto')
+    driver = ready_desktop(client)
+    state = client.app.state
+    state.presentation, state.native_window_open = 'desktop', True
+    state.mouse_learning.available, state.mouse_learning.enabled = True, False
+    calls = []
+
+    def show():
+        calls.append(True)
+        return {'state': 'verified' if visible else 'unverified', 'message': 'Windows 当前状态'}
+
+    def unexpected_capture():
+        pytest.fail('Windows Show Desktop does not use a screenshot')
+
+    monkeypatch.setattr(state.desktop, 'show_windows_desktop', show)
+    monkeypatch.setattr(state.mouse_control, 'capture', unexpected_capture)
+    session = client.post('/api/sessions').json()['id']
+    assert chat(client, session, message='回到桌面').status_code == 409
+    enable(client)
+    result = events(chat(client, session, message='回到桌面'))
+    assert result[-1]['type'] == 'done'
+    evidence = next(packet['task_result'] for packet in result if 'task_result' in packet)
+    assert evidence['state'] == ('verified' if visible else 'unverified')
+    assert calls == [True] and not records and not driver.clicks
+    assert client.post('/api/actions', json={'tool': 'desktop_show', 'session_id': session,
+                       'arguments': {'generation': state.mouse_control.generation}}).status_code == 403
+
+
+def test_learned_button_uses_fresh_local_target_and_rechecks_before_click(client_factory, monkeypatch):
+    client, records = client_factory(approval_mode='manual')
+    driver = ready_desktop(client)
+    state = client.app.state
+    state.presentation, state.native_window_open = 'desktop', True
+    state.mouse_learning.available, state.mouse_learning.enabled = True, False
+    button = Button('设置', 'a' * 64, 30, 40)
+    monkeypatch.setattr(state.mouse_learning, 'suggest', lambda _: button)
+    enable(client)
+    calls = stub_plan(client)
+    session = client.post('/api/sessions').json()['id']
+    result = events(chat(client, session))
+    action = next(item['action'] for item in result if item['type'] == 'action')
+    assert not driver.clicks
+    assert events(client.post(f"/api/actions/{action['id']}/approve"))[-1]['type'] == 'done'
+    assert driver.clicks == [(30, 40, 'left')]
+    action = next(item['action'] for item in events(chat(client, session)) if item['type'] == 'action')
+    monkeypatch.setattr(state.mouse_learning, 'suggest', lambda _: None)
+    error = events(client.post(f"/api/actions/{action['id']}/approve"))[-1]
+    assert error['type'] == 'error' and '示范按钮' in error['message']
+    assert driver.clicks == [(30, 40, 'left')] and not calls and not records
 
 
 def test_desktop_goal_without_visible_entry_reports_noop_not_false_success(client_factory):

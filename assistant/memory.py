@@ -54,10 +54,10 @@ class MemoryStore:
                 CREATE TABLE IF NOT EXISTS companion_history (
                     id INTEGER PRIMARY KEY, message TEXT NOT NULL, next_topic TEXT NOT NULL, created_at TEXT NOT NULL
                 );
-                CREATE TEMP TABLE temporary_messages (id INTEGER PRIMARY KEY);
-                CREATE TEMP TRIGGER forget_deleted_message AFTER DELETE ON main.messages BEGIN
-                    DELETE FROM temporary_messages WHERE id=old.id;
-                END;
+                CREATE TEMP TABLE temporary_messages (
+                    id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL
+                );
+                CREATE INDEX temp.temporary_messages_session ON temporary_messages(session_id, id);
             """)
 
     def close(self):
@@ -87,10 +87,11 @@ class MemoryStore:
         if not content.strip():
             return
         with self.lock, self.db:
-            cursor = self.db.execute("INSERT INTO messages(session_id, role, content, created_at) VALUES (?, ?, ?, ?)",
-                                     (session_id, role, content, now()))
-            # The text is already in history. Register only locally recorded turns for this run.
-            self.db.execute("INSERT INTO temporary_messages(id) VALUES (?)", (cursor.lastrowid,))
+            self.db.execute("INSERT INTO messages(session_id, role, content, created_at) VALUES (?, ?, ?, ?)",
+                            (session_id, role, content, now()))
+            # The in-memory context has its own lifetime and sequence apart from history.
+            self.db.execute("INSERT INTO temporary_messages(session_id, role, content) VALUES (?, ?, ?)",
+                            (session_id, role, content))
             if role == "user":
                 self.db.execute("UPDATE sessions SET title=? WHERE id=? AND title='新的对话'",
                                 (content[:28], session_id))
@@ -100,8 +101,8 @@ class MemoryStore:
         """Build the bounded recent window for the model from this run's messages."""
         with self.lock:
             rows = self.db.execute("""
-                SELECT role, content FROM messages JOIN temporary_messages USING (id)
-                WHERE session_id=? ORDER BY messages.id DESC LIMIT ?
+                SELECT role, content FROM temporary_messages
+                WHERE session_id=? ORDER BY id DESC LIMIT ?
                 """, (session_id, max(0, max_messages))).fetchall()
         result = []
         for row in rows:
@@ -176,13 +177,13 @@ class MemoryStore:
 
     def delete_session(self, session_id):
         with self.lock, self.db:
-            self.db.execute("DELETE FROM memories WHERE source_session=?", (session_id,))
             return self.db.execute("DELETE FROM sessions WHERE id=?", (session_id,)).rowcount > 0
 
     def clear(self):
         with self.lock, self.db:
             self.db.execute("DELETE FROM sessions")
             self.db.execute("DELETE FROM memories")
+            self.db.execute("DELETE FROM temporary_messages")
             self.db.execute("DELETE FROM companion_history")
         with self.lock:
             self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
@@ -191,8 +192,7 @@ class MemoryStore:
     def _temporary_matches(self, query_terms, recent, episodes):
         recent_text = {(item["role"], item["content"]) for item in recent}
         rows = self.db.execute("""
-            SELECT id, session_id, role, content FROM temporary_messages
-            JOIN messages USING (id) ORDER BY temporary_messages.id DESC
+            SELECT id, session_id, role, content FROM temporary_messages ORDER BY id DESC
             """)
         for row in rows:
             role, content = row["role"], row["content"]

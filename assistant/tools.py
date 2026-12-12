@@ -132,7 +132,7 @@ class Desktop:
         return snapshot
 
     @staticmethod
-    def wait_for_windows_desktop():
+    def wait_for_windows_desktop(timeout=0.65):
         """Confirm that Explorer's desktop owns the foreground after a click."""
         if sys.platform != 'win32':
             return False
@@ -151,7 +151,7 @@ class Desktop:
             return False
         shell_owner = wintypes.DWORD()
         user32.GetWindowThreadProcessId(shell, ctypes.byref(shell_owner))
-        deadline = time.monotonic() + 0.65
+        deadline = time.monotonic() + timeout
         while True:
             foreground = user32.GetForegroundWindow()
             if foreground == shell:
@@ -167,6 +167,25 @@ class Desktop:
             if time.monotonic() >= deadline:
                 return False
             time.sleep(0.05)
+
+    def show_windows_desktop(self):
+        if sys.platform != 'win32':
+            raise ValueError('显示桌面仅在 Windows 原生 App 可用。')
+        if self.wait_for_windows_desktop(timeout=0):
+            return {'message': 'Windows 桌面已在前台。', 'state': 'verified'}
+        import pythoncom
+        from win32com.client import Dispatch
+
+        pythoncom.CoInitialize()
+        try:
+            Dispatch('Shell.Application').MinimizeAll()
+        except pythoncom.com_error as error:
+            raise ValueError('Windows 无法执行显示桌面，请检查资源管理器是否正在运行。') from error
+        finally:
+            pythoncom.CoUninitialize()
+        visible = self.wait_for_windows_desktop(timeout=1.5)
+        return {'state': 'verified' if visible else 'unverified',
+                'message': 'Windows 已确认桌面在前台。' if visible else '已请求显示桌面，Windows 前台状态未确认。'}
 
     def click(self, arguments):
         with self.control_lock:

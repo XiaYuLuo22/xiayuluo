@@ -37,7 +37,8 @@ from .devices import Devices
 from .memory import MemoryStore
 from .mobile_gateway import MobileAccess
 from .model import SYSTEM_PROMPT, chat_events
-from .mouse import MouseControl, MousePlanner, MouseTool
+from .mouse import MouseControl, MousePlanner, MouseTool, ShowDesktopTool
+from .mouse_learning import MouseLearning
 from .proactive import ProactiveAssistant
 from .tools import CodexChat, CodexFailure, PendingActions, build_registry
 
@@ -164,9 +165,14 @@ def create_app(settings=None, *, memory=None, transport=None):
         await app.state.cloud_sync.start()
         await app.state.cloud_tasks.start()
         app.state.autonomy_scheduler = asyncio.create_task(run_autonomy_scheduler())
+        mouse_learning_scheduler = asyncio.create_task(run_mouse_learning())
         try:
             yield
         finally:
+            mouse_learning_scheduler.cancel()
+            with suppress(asyncio.CancelledError):
+                await mouse_learning_scheduler
+            await asyncio.to_thread(app.state.mouse_learning.close)
             app.state.autonomy_scheduler.cancel()
             with suppress(asyncio.CancelledError):
                 await app.state.autonomy_scheduler
@@ -203,8 +209,9 @@ def create_app(settings=None, *, memory=None, transport=None):
     app.state.install_local_update = None
     app.state.updating = False
     app.state.update_phase = 'idle'
-    # Construction and status are read-only: opening the App never starts collection.
+    # Resolving the protected default location is read-only.
     app.state.training_storage = TrainingStorage(settings.training_dir or None)
+    app.state.mouse_learning = mouse.learning = MouseLearning(settings.data_dir, app.state.training_storage)
     app.state.last_training_backup = None
     app.state.startup_gate = StartupBackgroundGate()
     app.state.cloud_sync = CloudSyncRuntime(settings, memory, ready=app.state.startup_gate.ready)
@@ -298,6 +305,11 @@ def create_app(settings=None, *, memory=None, transport=None):
         return (app.state.presentation == 'desktop' and app.state.native_window_open
                 and not app.state.updating and app.state.startup_gate.ready())
 
+    def native_desktop_ready():
+        return app.state.mouse_learning.available and native_control_ready()
+
+    registry.register(ShowDesktopTool(mouse, native_desktop_ready))
+
     def desktop_pet_status():
         state = {'available': app.state.set_desktop_pet is not None and native_control_ready(),
                  'enabled': app.state.desktop_pet_enabled}
@@ -372,6 +384,11 @@ def create_app(settings=None, *, memory=None, transport=None):
             app.state.greeting_phase = 'cancelled'
         if app.state.voice is not None:
             await asyncio.to_thread(app.state.voice.app_opened)
+
+    async def run_mouse_learning():
+        while True:
+            app.state.mouse_learning.sync(native_desktop_ready())
+            await asyncio.sleep(.5)
 
     async def run_autonomy_scheduler():
         while True:
@@ -501,7 +518,8 @@ def create_app(settings=None, *, memory=None, transport=None):
                 "mouse_control": mouse.status(), "proactive": proactive.status(),
                 "codex": {"available": codex.available()[0], "reason": codex.available()[1],
                           "workspace": settings.codex_workspace, "sandbox": settings.codex_sandbox},
-                "memory": memory.stats(), "plugins": registry.catalog(), "automation": automation.status(),
+                "memory": memory.stats(), "plugins": [item for item in registry.catalog() if item['name'] != 'desktop_show'],
+                "automation": automation.status(),
                 "mobile": {"enabled": bool(devices), "sync_mode": "computer-authority",
                            "approvals": "automatic" if automation.automatic else "desktop-only"}}
 
@@ -706,6 +724,22 @@ def create_app(settings=None, *, memory=None, transport=None):
     def control_owner(request):
         if voice_owner(request).startswith('phone:'):
             raise HTTPException(403, '主动决策和视觉循环仅在电脑本机管理，手机不能开启屏幕或执行权限。')
+
+    @app.get('/api/mouse-learning', dependencies=auth)
+    async def mouse_learning_status(request: Request):
+        control_owner(request)
+        status = await asyncio.to_thread(app.state.mouse_learning.status)
+        return {**status, 'available': status['available'] and native_desktop_ready()}
+
+    @app.post('/api/mouse-learning', dependencies=auth)
+    async def configure_mouse_learning(body: MouseControlRequest, request: Request):
+        control_owner(request)
+        if not native_desktop_ready():
+            raise HTTPException(409, '请在 Windows App 调整鼠标示范学习。')
+        try:
+            return await asyncio.to_thread(app.state.mouse_learning.configure, body.enabled)
+        except OSError as error:
+            raise HTTPException(409, '鼠标学习设置暂时无法保存。') from error
 
     def autonomy_view():
         result = app.state.autonomy.status()
@@ -1191,6 +1225,8 @@ def create_app(settings=None, *, memory=None, transport=None):
     @app.post("/api/actions", dependencies=auth)
     async def propose_action(body: ActionRequest):
         require_session(body.session_id)
+        if body.tool == 'desktop_show':
+            raise HTTPException(403, '请通过本机文字对话明确要求显示桌面。')
         try:
             return actions.propose(body.tool, body.arguments, body.session_id)
         except ValueError as error:
@@ -1230,6 +1266,8 @@ def create_app(settings=None, *, memory=None, transport=None):
                         yield event
             else:
                 result = await plugin.execute(arguments)
+                if item['tool'] == 'desktop_show':
+                    outcome = {'task_result': result['task_result']}
                 if item.get('desktop_goal'):
                     try:
                         visible = await asyncio.to_thread(desktop.wait_for_windows_desktop)
@@ -1310,6 +1348,7 @@ def create_app(settings=None, *, memory=None, transport=None):
         mouse_requested = body.mouse_control and mouse.is_request(body.message)
         desktop_goal = (body.mode == 'chat' and owner == 'desktop' and not voice_authorized
                         and mouse.is_desktop_goal(body.message))
+        native_desktop_goal = desktop_goal and body.mouse_control and native_desktop_ready()
         if body.mouse_only and not mouse_requested:
             raise HTTPException(422, '请开启鼠标控制，再输入明确指令，例如「回到桌面」或「点击屏幕中的关闭按钮」。')
         if desktop_goal and not body.mouse_control and body.reply_to_notice is None:
@@ -1334,10 +1373,14 @@ def create_app(settings=None, *, memory=None, transport=None):
                 raise HTTPException(403, "语音授权失效或不属于此设备/会话，请重新开启语音。")
             if body.mode != "chat" or body.screenshot_id or body.provider not in {None, "auto", "codex"}:
                 raise HTTPException(403, "语音授权仅限 Codex 只读问答，不能执行编程、截图或调用付费 API。")
+        learned_button = None
+        if mouse_requested and not native_desktop_goal and native_desktop_ready():
+            learned_button = await asyncio.to_thread(mouse.learning.suggest, body.message)
+        local_mouse_action = native_desktop_goal or learned_button is not None
         provider = 'codex' if voice_authorized else settings.chat_source(body.provider)
-        if body.mode == "chat" and provider == "api" and not settings.api_key:
+        if body.mode == "chat" and not local_mouse_action and provider == "api" and not settings.api_key:
             raise HTTPException(409, "API 模式需要 OPENAI_API_KEY；也可选择 Codex 登录问答，无需此密钥。")
-        if body.mode == "chat" and provider == "codex":
+        if body.mode == "chat" and not local_mouse_action and provider == "codex":
             ready, reason = dialogue.available()
             if not ready:
                 raise HTTPException(409, reason)
@@ -1382,7 +1425,22 @@ def create_app(settings=None, *, memory=None, transport=None):
                     recent, retrieved = await asyncio.to_thread(memory.chat_context, body.message, body.session_id)
                 yield sse({"type": "memory", "items": [{"tier": item["tier"], "id": item["id"],
                             "content": item["content"][:160]} for item in retrieved]})
-                if mouse_requested:
+                if native_desktop_goal:
+                    mouse.check(mouse_generation)
+                    if await request.is_disconnected():
+                        return
+                    action = actions.propose('desktop_show', {'generation': mouse_generation}, body.session_id)
+                    if automatic:
+                        async with aclosing(automatic_events(action, request)) as stream:
+                            async for event in stream:
+                                if event['type'] == 'text':
+                                    parts.append(event['text'])
+                                yield sse(event)
+                    else:
+                        parts.append('显示桌面已准备好，确认后执行。')
+                        yield sse({'type': 'text', 'text': parts[-1]})
+                        yield sse({'type': 'action', 'action': action})
+                elif mouse_requested:
                     mouse.check(mouse_generation)
                     if await request.is_disconnected():
                         return
@@ -1390,14 +1448,22 @@ def create_app(settings=None, *, memory=None, transport=None):
                     current_snapshot = await asyncio.to_thread(mouse.capture)
                     mouse_snapshot_id = current_snapshot["id"]
                     mouse.check(mouse_generation)
-                    try:
-                        plan = await mouse.run_plan(planner.plan(body.message, current_snapshot, provider, transport), mouse_generation)
-                    except asyncio.CancelledError:
-                        # Disabling the toggle cancels only this planner. Report
-                        # revoked consent as an error; a client disconnect still
-                        # propagates cancellation and tears down its subprocess.
-                        mouse.check(mouse_generation)
-                        raise
+                    if learned_button is not None:
+                        button = learned_button
+                        if 0 <= button.x < current_snapshot['width'] and 0 <= button.y < current_snapshot['height']:
+                            current_snapshot['learned_button'] = button
+                            plan = {'action': 'click', 'x': button.x, 'y': button.y, 'scroll': 0,
+                                    'width': current_snapshot['width'], 'height': current_snapshot['height'],
+                                    'message': '找到了你示范过的按钮。'}
+                            yield sse({'type': 'status', 'message': plan['message']})
+                        else:
+                            plan = {'action': 'noop', 'message': '示范按钮目前在主屏幕以外。'}
+                    else:
+                        try:
+                            plan = await mouse.run_plan(planner.plan(body.message, current_snapshot, provider, transport), mouse_generation)
+                        except asyncio.CancelledError:
+                            mouse.check(mouse_generation)
+                            raise
                     mouse.check(mouse_generation)
                     if await request.is_disconnected():
                         return
@@ -1509,7 +1575,7 @@ def create_app(settings=None, *, memory=None, transport=None):
                         yield sse({"type": "done", "memory": memory.stats()})
                         return
                     tools = [tool for tool in registry.model_tools()
-                             if tool["function"]["name"] not in {"codex_chat", "desktop_mouse"}]
+                             if tool["function"]["name"] not in {"codex_chat", "desktop_mouse", "desktop_show"}]
                     if body.reply_to_notice is not None:
                         tools = []
                     if snapshot:

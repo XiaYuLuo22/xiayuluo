@@ -94,22 +94,24 @@ def test_permanent_requires_explicit_save_or_move(store):
     assert store.retrieve("偏好", "another") == []
 
 
-def test_delete_session_removes_generated_not_manual_memories(store):
+def test_delete_session_preserves_all_memory_tiers(store):
     source = store.create_session()["id"]
     store.append(source, "user", "编程项目")
+    store.append(source, "assistant", "完成了海蓝色界面草稿")
     other = store.create_session()["id"]
+    store.add("second", "已经确认界面大小", source_session=source)
     store.add("permanent", "手动保存的偏好")
     assert store.delete_session(source)
+    assert not store.has_session(source)
     assert store.messages(source) == []
-    assert store.stats()["temporary"] == 0
-    assert len(store.list()) == 1
-    assert store.list()[0]["tier"] == "permanent"
+    assert store.stats()["temporary"] == 2
+    assert {item["tier"] for item in store.list()} == {"first", "second", "permanent"}
     # History import can reuse a deleted row ID. It does not create a conversational turn.
     with store.db:
         store.db.execute("INSERT INTO messages VALUES (1, ?, 'assistant', '导入旧项目', '2025-06-01')", (other,))
-    recent, matched = store.chat_context("导入旧项目", other)
+    recent, matched = store.chat_context("海蓝色界面", other)
     assert not recent
-    assert [(item["tier"], item["content"]) for item in matched] == [("permanent", "手动保存的偏好")]
+    assert ("temporary", "完成了海蓝色界面草稿") in [(item["tier"], item["content"]) for item in matched]
 
 
 def test_clear_deletes_all_tiers_and_conversations(store):

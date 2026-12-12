@@ -68,8 +68,35 @@ async function connectCodex(refresh = false) {
 }
 $('#connect-codex').addEventListener('click', guarded(() => connectCodex(true)));
 
-// Native reply playback uses the saved voice and only reads newly completed replies.
 const nativeControlOwner = () => localTrainingOwner() && state.status?.runtime?.presentation === 'desktop';
+let mouseLearningBusy = false;
+function renderMouseLearning(info) {
+  $('#mouse-learning-enabled').checked = info.enabled;
+  $('#mouse-learning-enabled').disabled = !info.available || mouseLearningBusy;
+  $('#mouse-learning-status').textContent = info.message || (info.active
+    ? `正在本机学习 · ${info.targets} 个按钮 · ${info.samples} 次示范`
+    : info.enabled ? '等待 Windows 鼠标观察启动。' : `已暂停 · 已学习 ${info.targets} 个按钮`);
+}
+async function refreshMouseLearning() {
+  const card = $('#mouse-learning-card');
+  card.hidden = !nativeControlOwner();
+  if (card.hidden || mouseLearningBusy) return;
+  try { renderMouseLearning(await json('/api/mouse-learning')); }
+  catch (error) {
+    $('#mouse-learning-enabled').disabled = true;
+    $('#mouse-learning-status').textContent = error.message;
+  }
+}
+$('#mouse-learning-enabled').addEventListener('change', guarded(async (event) => {
+  mouseLearningBusy = true;
+  event.target.disabled = true;
+  try { renderMouseLearning(await post('/api/mouse-learning', {enabled: event.target.checked})); }
+  finally { mouseLearningBusy = false; await refreshMouseLearning(); }
+}));
+setInterval(() => {
+  if (!document.hidden && state.view === 'settings') void refreshMouseLearning();
+}, 2500);
+
 let proactiveInterruptVersion = 0;
 async function interruptProactiveNotices() {
   const version = ++proactiveInterruptVersion;
@@ -801,7 +828,7 @@ $('#companion-enabled').addEventListener('change', guarded(async (event) => {
 }));
 
 async function refreshSettings() {
-  await Promise.all([refreshTrainingProtection(), refreshCloudSync(), refreshLocalControls(), refreshVoiceInputs()]);
+  await Promise.all([refreshTrainingProtection(), refreshCloudSync(), refreshLocalControls(), refreshVoiceInputs(), refreshMouseLearning()]);
 }
 
 async function openView(view) {
@@ -957,7 +984,7 @@ async function toggleMouseControl(fromCommand = false) {
 }
 
 let roomCommand = null;
-const commandToolNames = { desktop_mouse: '鼠标操作', desktop_click: '屏幕点击', codex_task: 'Codex 编程', codex_chat: 'Codex 问答', remember: '保存记忆' };
+const commandToolNames = { desktop_mouse: '鼠标操作', desktop_click: '屏幕点击', desktop_show: '显示桌面', codex_task: 'Codex 编程', codex_chat: 'Codex 问答', remember: '保存记忆' };
 function renderCommandControls() {
   const mode = $('#command-mode').value;
   const busy = state.busy || state.sending || state.creatingSession;
@@ -1089,7 +1116,7 @@ function renderSessions() {
     const remove = el('button', 'session-delete', '×'); remove.setAttribute('aria-label', `删除对话：${session.title}`);
     remove.addEventListener('click', guarded(async () => {
       if (state.busy) return toast('请先等待任务完成或停止。');
-      if (!approveLocally('删除这段对话及从它产生的记忆？手动另存的记忆会保留。')) return;
+      if (!approveLocally('删除这段对话？四级记忆会保留。')) return;
       if (state.session === session.id) await interruptProactiveNotices();
       await json(`/api/sessions/${session.id}`, { method: 'DELETE' });
       if (state.session === session.id) { state.session = null; resetChat(); }

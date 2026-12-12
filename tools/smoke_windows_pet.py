@@ -243,6 +243,22 @@ def wait_for_companion(client, expected):
     raise RuntimeError('The installed companion did not publish its expected line.')
 
 
+def verify_mouse_learning(client):
+    path = '/api/mouse-learning'
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        status = client.get(path).raise_for_status().json()
+        if status['available'] and status['enabled'] and status['active']:
+            paused = client.post(path, json={'enabled': False}).raise_for_status().json()
+            if paused['enabled'] or paused['active']:
+                raise RuntimeError(f'The Windows mouse observer did not pause: {paused}')
+            return {'started': True, 'paused': True}
+        if status['message']:
+            raise RuntimeError(f'The installed mouse observer did not start: {status}')
+        time.sleep(.15)
+    raise RuntimeError(f'The installed mouse observer did not become active: {status}')
+
+
 def verify_text_greeting(client):
     deadline = time.monotonic() + 12
     while time.monotonic() < deadline:
@@ -313,6 +329,7 @@ def verify(executable, version, evidence=None):
                 startup_greeting = verify_text_greeting(client)
                 wait_for_companion(client, FIRST_LINE)
                 voice = verify_text_only(client)
+                learning = verify_mouse_learning(client)
                 change_mode(client, user32, handle, enabled=False)
                 original = window_status(user32, handle)
                 change_mode(client, user32, handle, enabled=True)
@@ -339,6 +356,7 @@ def verify(executable, version, evidence=None):
                           'floating_controls': bubbles, 'same_window_restored': True, 'started_in_pet': True,
                           'click_through': True, 'size_presets': [small, compact['logical_size'], large], **animation}
                 report['startup_greeting'] = startup_greeting
+                report['mouse_learning'] = learning
                 report.update(voice)
 
             stop_child(process)
@@ -349,6 +367,10 @@ def verify(executable, version, evidence=None):
                 wait_for_desktop(client, user32, process, version)
                 report['startup_after_restart'] = verify_text_greeting(client)
                 wait_for_companion(client, FOLLOW_UP)
+                learning_status = client.get('/api/mouse-learning').raise_for_status().json()
+                if learning_status['enabled'] or learning_status['active']:
+                    raise RuntimeError('Pausing mouse learning did not persist across a restart.')
+                report['mouse_learning']['pause_persists'] = True
             report['companion_memory_after_restart'] = 'passed'
             return report
         except Exception as error:

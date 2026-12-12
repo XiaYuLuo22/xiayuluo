@@ -60,6 +60,7 @@ class MouseControl:
         self.enabled = False
         self.generation = 0
         self.tasks = set()
+        self.learning = None
         desktop.set_control_guard(self.guard, self.lock)
 
     def status(self):
@@ -173,7 +174,10 @@ class MouseControl:
             arguments = MouseArguments.model_validate(arguments)
         with self.lock:
             self.guard()
-            self.desktop.validate_target(arguments)
+            snapshot = self.desktop.validate_target(arguments)
+            learned = snapshot.get('learned_button')
+            if learned is not None and self.learning.suggest('点击' + learned.label) != learned:
+                raise ValueError('示范按钮的位置或学习设置已变化，请重新提出指令。')
             self.desktop.snapshots.pop(arguments.screenshot_id, None)
             driver = self.desktop.driver
             x, y, action = arguments.x, arguments.y, arguments.action
@@ -205,6 +209,36 @@ class MouseTool:
 
     async def execute(self, arguments):
         return await asyncio.to_thread(self.mouse.execute, arguments)
+
+
+class ShowDesktopArguments(Arguments):
+    generation: int = Field(strict=True, ge=0)
+
+
+class ShowDesktopTool:
+    name = 'desktop_show'
+    title = '显示 Windows 桌面'
+    description = '在本机明确要求后调用 Windows 显示桌面。'
+    arguments = ShowDesktopArguments
+
+    def __init__(self, mouse, native_ready):
+        self.mouse, self.native_ready = mouse, native_ready
+
+    def available(self):
+        status = self.mouse.status()
+        ready = self.native_ready() and status['enabled'] and status['available']
+        return ready, '' if ready else '请在 Windows App 开启聊天栏鼠标控制后重新提出指令。'
+
+    async def execute(self, arguments):
+        def show():
+            with self.mouse.lock:
+                self.mouse.check(arguments.generation)
+                ready, reason = self.available()
+                if not ready:
+                    raise ValueError(reason)
+                return self.mouse.desktop.show_windows_desktop()
+        result = await asyncio.to_thread(show)
+        return {'message': result['message'], 'task_result': result}
 
 
 PLAN_PROMPT = '''你是夏鱼洛的单次鼠标定位规划器，不是电脑执行器。只输出一个符合给定 schema 的 JSON 对象，不要 Markdown，不调用工具。
