@@ -240,17 +240,24 @@
         <div id="breeze-speech-card" class="settings-card" hidden>
           <h2>夏鱼洛的声音 · 大肥鱼·机灵版</h2>
           <p>使用 Breeze Blue 在线合成。开启朗读或试听后，会把要念的文字发给 Breeze Blue，用量计入你的 Breeze 账户。</p>
-          <p id="breeze-key-status"></p>
-          <p id="breeze-status" role="status" aria-live="polite"></p>
+          <p id="breeze-key-status" role="status"></p>
+          <form id="breeze-key-form" class="control-actions">
+            <label for="breeze-key">Breeze API Key</label>
+            <input id="breeze-key" type="password" autocomplete="off" spellcheck="false" maxlength="244" required
+                   placeholder="粘贴从 Breeze Blue 控制台取得的密钥">
+            <button id="breeze-key-save" class="secondary-button" type="submit" disabled>保存密钥</button>
+          </form>
           <label><input id="breeze-enabled" type="checkbox" disabled> 朗读问候、陪伴和回复</label>
           <div class="control-actions">
             <label for="breeze-device">播放设备</label>
             <select id="breeze-device" disabled><option value="">Windows 默认</option></select>
             <button id="breeze-refresh-outputs" class="secondary-button" type="button">刷新设备</button>
             <button id="breeze-output-test" class="secondary-button" type="button">播放测试音</button>
+            <button id="breeze-volume-mixer" class="secondary-button" type="button">打开音量混合器</button>
             <button id="breeze-preview" class="secondary-button" type="button" disabled>试听机灵版</button>
             <button id="breeze-stop" class="secondary-button" type="button" disabled>停止朗读</button>
           </div>
+          <p id="breeze-status" role="status" aria-live="polite"></p>
         </div>
         <div class="settings-card"><h2>语音对话 · 夏鱼洛</h2><p id="voice-status" role="status" aria-live="polite">正在读取语音状态…</p><p id="voice-engine" hidden></p><p id="voice-startup-status" hidden></p><p id="voice-reply-status"></p><button id="voice-start" class="primary-button">开启语音对话</button> <button id="voice-stop" class="secondary-button">停止监听</button> <button id="voice-session" class="secondary-button" hidden>查看语音对话</button>
           <div id="voice-input-controls" hidden>

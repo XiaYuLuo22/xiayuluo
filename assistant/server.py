@@ -3,6 +3,7 @@ import base64
 from contextlib import aclosing, asynccontextmanager, suppress
 import hashlib
 import json
+import os
 from pathlib import Path
 import platform
 import secrets
@@ -773,6 +774,28 @@ def create_app(settings=None, *, memory=None, transport=None):
         breeze_owner(request)
         return speech.status()
 
+    @app.post('/api/breeze-speech/credential', dependencies=auth)
+    async def breeze_credential(request: Request):
+        breeze_ready(request)
+        # Validation responses for this route must never include the submitted value.
+        body = bytearray()
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > 2048:
+                raise HTTPException(413, 'API Key 请求过长。')
+            body.extend(chunk)
+        try:
+            payload = json.loads(body)
+        except (ValueError, RecursionError):
+            raise HTTPException(422, '无法读取 API Key 设置。') from None
+        if not isinstance(payload, dict) or payload.keys() != {'api_key'}:
+            raise HTTPException(422, '请填写 Breeze Blue API Key。')
+        try:
+            return speech.save_key(payload['api_key'])
+        except ValueError as error:
+            raise HTTPException(409, str(error)) from None
+        except OSError:
+            raise HTTPException(409, '无法将 API Key 保存到本机配置目录。') from None
+
     @app.post('/api/breeze-speech', dependencies=auth)
     async def breeze_configure(body: BreezeSpeechRequest, request: Request):
         breeze_ready(request)
@@ -819,6 +842,15 @@ def create_app(settings=None, *, memory=None, transport=None):
     @app.post('/api/breeze-speech/output-test', dependencies=auth)
     async def breeze_test_output(request: Request):
         return start_breeze_playback(request, '', 'tone')
+
+    @app.post('/api/breeze-speech/volume-mixer', dependencies=auth)
+    async def breeze_volume_mixer(request: Request):
+        breeze_ready(request)
+        try:
+            os.startfile('ms-settings:apps-volume')
+        except (AttributeError, OSError):
+            raise HTTPException(409, '请在 Windows 的「设置 → 系统 → 声音」打开音量混合器。') from None
+        return {'opened': True}
 
     @app.post('/api/breeze-speech/stop', dependencies=auth)
     async def breeze_stop(request: Request):

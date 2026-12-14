@@ -76,13 +76,14 @@ function renderBreezeSpeech(info) {
   $('#breeze-speech-card').hidden = !info.available;
   $('#breeze-enabled').checked = info.enabled;
   $('#breeze-enabled').disabled = breezeChanging || (!info.key_ready && !info.enabled);
+  $('#breeze-key-save').disabled = breezeChanging || info.busy;
   $('#breeze-preview').disabled = breezeChanging || !info.key_ready || info.busy;
   $('#breeze-output-test').disabled = breezeChanging || info.busy;
   $('#breeze-stop').disabled = breezeChanging || !info.busy;
   $('#chat-breeze-stop').hidden = $('#room-breeze-stop').hidden = !info.busy;
-  $('#breeze-key-status').textContent = info.key_ready ? '已读取本机 Breeze API Key。'
-    : '从 Breeze Blue 控制台取得 API Key，在夏鱼洛菜单「打开配置目录」的 .env 填写 BREEZE_API_KEY，再重启。';
-  $('#breeze-status').textContent = info.message || (info.enabled ? '朗读已开启。' : '可以先试听，再开启朗读。');
+  $('#breeze-key-status').textContent = info.key_ready ? '已读取本机 Breeze API Key。' : info.key_issue;
+  $('#breeze-status').textContent = info.message || (info.key_ready ? (info.enabled ? '朗读已开启。' : '可以先试听，再开启朗读。')
+    : '可先播放三声本地测试音，检查耳机或扬声器。');
 }
 async function refreshBreezeSpeech() {
   if (!nativeControlOwner() || breezeChanging) return;
@@ -133,6 +134,14 @@ $('#breeze-enabled').addEventListener('change', guarded(async (event) => {
 }));
 $('#breeze-preview').addEventListener('click', guarded(() => changeBreezeSpeech('/preview', { confirm: true })));
 $('#breeze-output-test').addEventListener('click', guarded(() => changeBreezeSpeech('/output-test')));
+$('#breeze-volume-mixer').addEventListener('click', guarded(() => post('/api/breeze-speech/volume-mixer')));
+$('#breeze-key-form').addEventListener('submit', guarded(async (event) => {
+  event.preventDefault();
+  const field = $('#breeze-key');
+  const api_key = field.value.trim();
+  field.value = '';
+  await changeBreezeSpeech('/credential', { api_key });
+}));
 $('#breeze-refresh-outputs').addEventListener('click', guarded(refreshBreezeOutputs));
 $('#breeze-device').addEventListener('change', guarded(async (event) => {
   await changeBreezeSpeech('/output', { device: event.target.value || null });

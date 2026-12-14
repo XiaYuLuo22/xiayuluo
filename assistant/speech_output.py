@@ -43,9 +43,12 @@ def play_test_tone(volume, cancelled, *, output_id=None, begin_output=lambda: Tr
     import numpy as np
 
     sample_rate = 24000
-    seconds = np.arange(sample_rate * 2 // 5) / sample_rate
+    seconds = np.arange(sample_rate * 3 // 5) / sample_rate
     fade = np.minimum(np.minimum(seconds, seconds[-1] - seconds) / .03, 1)
-    samples = (np.sin(2 * np.pi * 520 * seconds) * fade * (.18 * volume)).astype(np.float32)
+    gap = np.zeros(sample_rate // 5, dtype=np.float32)
+    low, high = ((np.sin(2 * np.pi * hz * seconds) * fade * (.40 * volume)).astype(np.float32)
+                 for hz in (520, 720))
+    samples = np.concatenate((low, gap, high, gap, low))
     return play_pcm((samples,), sample_rate, cancelled, output_id=output_id, begin_output=begin_output)
 
 

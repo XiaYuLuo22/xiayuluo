@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import sys
 from queue import Queue
 from threading import Event, Thread
 from time import monotonic, sleep
@@ -128,7 +129,82 @@ def test_breeze_preview_rejects_phone_and_missing_credentials_but_local_tone_wor
     assert client.get('https://phone.example/mobile/v1/breeze-speech', headers=mobile).status_code == 403
     assert 'BREEZE_API_KEY' in client.post(PATH + '/preview', json={'confirm': True}).json()['detail']
     client.post(PATH + '/output-test').raise_for_status()
-    assert wait_for_playback(client)['output']['frames'] == 9600 and tones == [True]
+    status = wait_for_playback(client)
+    assert status['output']['frames'] == 9600 and tones == [True]
+    assert '三声测试音' in status['message'] and 'BREEZE_API_KEY' in status['key_issue']
+
+
+def test_save_breeze_key_locally_without_restarting_or_enabling_speech(client_factory, tmp_path, monkeypatch):
+    client, _ = client_factory(settings=Settings(data_dir=str(tmp_path), breeze_api_key='brz_from_env'))
+    app = client.app
+    speech = app.state.breeze_speech
+    speech.platform = 'win32'
+    key, blob = 'brz_local_secret_fixture', b'fixture-dpapi-blob'
+
+    def protect(data, description, entropy, reserved, prompt, flags):
+        assert flags == 1 and data == key.encode('ascii')
+        return blob
+
+    def unprotect(data, entropy, reserved, prompt, flags):
+        assert flags == 1 and data == blob
+        return None, key.encode('ascii')
+
+    monkeypatch.setitem(sys.modules, 'win32crypt', SimpleNamespace(CryptProtectData=protect, CryptUnprotectData=unprotect))
+    path = PATH + '/credential'
+    assert client.post(path, json={'api_key': key}).status_code == 409
+    app.state.presentation, app.state.native_window_open = 'desktop', True
+    assert client.post(path, json={'api_key': key}, headers={'X-Assistant-Token': ''}).status_code == 403
+    assert client.post(path, json={'api_key': key}, headers={'X-Xiayuluo-Voice-Device': 'phone:test'}).status_code == 403
+    malformed = 'invalid-private-key-fixture'
+    error = client.post(path, json={'api_key': malformed})
+    assert error.status_code == 409 and malformed not in error.text
+    assert client.post(path, content=b'x' * 2049).status_code == 413
+    client.post(PATH, json={'enabled': True, 'confirm': True}).raise_for_status()
+    saved = client.post(path, json={'api_key': f' {key} '}).raise_for_status()
+    assert saved.json()['key_ready'] and not saved.json()['enabled'] and key not in saved.text
+    assert speech.key_path.read_bytes() == blob
+
+    def send(request):
+        assert request.headers['xi-api-key'] == key and json.loads(request.content)['text'] == PREVIEW
+        return httpx.Response(200, headers={'Content-Type': 'audio/pcm'}, content=PCM)
+
+    speech.transport = httpx.MockTransport(send)
+    speech.player = lambda pcm, *_: {'device': 'Fixture output', 'frames': len(pcm) // 2}
+    client.post(PATH + '/preview', json={'confirm': True}).raise_for_status()
+    assert wait_for_playback(client)['output']['frames'] == len(PCM) // 2
+    restarted = BreezeSpeech(tmp_path, '', ready=lambda: True, begin_output=lambda _: True,
+                             end_output=lambda: None, platform='win32')
+    assert restarted.key_ready and not restarted.enabled
+    speech.key_path.write_bytes(b'')
+    invalid = BreezeSpeech(tmp_path, 'brz_from_env', ready=lambda: True, begin_output=lambda _: True,
+                           end_output=lambda: None, platform='win32')
+    assert not invalid.key_ready and '重新保存' in invalid.key_issue
+
+    opened = []
+    monkeypatch.setattr(os, 'startfile', opened.append, raising=False)
+    assert client.post(PATH + '/volume-mixer', headers={'X-Xiayuluo-Voice-Device': 'phone:test'}).status_code == 403
+    assert client.post(PATH + '/volume-mixer').raise_for_status().json() == {'opened': True}
+    assert opened == ['ms-settings:apps-volume']
+
+
+def test_local_test_tone_has_three_audible_pulses(monkeypatch):
+    import numpy as np
+    from assistant import speech_output
+
+    def play(segments, rate, cancelled, *, output_id, begin_output):
+        audio, = segments
+        assert output_id == 'selected' and rate == 24000
+        assert len(audio) == rate * 22 // 10
+        for start in (0, rate * 8 // 10, rate * 16 // 10):
+            pulse = audio[start:start + rate * 6 // 10]
+            assert np.max(np.abs(pulse)) == pytest.approx(.40, abs=.001)
+            assert pulse[0] == pulse[-1] == 0
+        for start in (rate * 6 // 10, rate * 14 // 10):
+            assert not np.any(audio[start:start + rate // 5])
+        return {'frames': len(audio)}
+
+    monkeypatch.setattr(speech_output, 'play_pcm', play)
+    assert speech_output.play_test_tone(1.0, lambda: False, output_id='selected')['frames'] == 52800
 
 
 @pytest.mark.asyncio

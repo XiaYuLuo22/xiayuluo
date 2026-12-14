@@ -36,10 +36,10 @@ Windows App 每次打开时显示一次本地文字问候，桌宠小窗会用�
 
 ## Windows 朗读与 Android 本地音色
 
-Windows 0.1.43 可以开启「大肥鱼·机灵版」朗读。它通过 Breeze Blue 使用音色 `voc_u3nxkd5578wc`，用量由配置密钥的 Breeze 账户承担。 [Breeze Blue 音色页](https://breezeblue.ai/zh/voice-library/dafeiyu-clever-girl-voice-vu3nxkd5578wc)
+Windows 可以开启「大肥鱼·机灵版」朗读。它通过 Breeze Blue 使用音色 `voc_u3nxkd5578wc`，用量由配置密钥的 Breeze 账户承担。 [Breeze Blue 音色页](https://breezeblue.ai/zh/voice-library/dafeiyu-clever-girl-voice-vu3nxkd5578wc)
 
-1. 在夏鱼洛菜单选择「打开配置目录」，把 `BREEZE_API_KEY=你自己的密钥` 写入本机 `.env`，再重启。
-2. 在「设置 → 夏鱼洛的声音」选择播放设备，点「播放测试音」核对扬声器或耳机。测试音在本机生成。
+1. 从 Breeze Blue 控制台取得 API Key，在「设置 → 夏鱼洛的声音」粘贴并保存。保存后即可试听。密钥由当前 Windows 账户加密保存，也可以继续用本机 `.env` 中的 `BREEZE_API_KEY`。
+2. 选择播放设备，点「播放测试音」。耳机或扬声器应播放三声本地提示音。如果没听见，点「打开音量混合器」，检查当前输出设备和夏鱼洛的音量。
 3. 点「试听机灵版」。确认后开启「朗读问候、陪伴和回复」。试听和朗读只将要念的文字送去合成。
 
 文本仍显示在气泡和对话中。正在识别一句话时，主动朗读会让位给收音。播放实际音频时暂时暂停识别并丢弃回声。语音问答使用专属会话，播放结束后仍有效的监听会继续。网络、密钥、额度和输出设备问题可在声音设置中查看。

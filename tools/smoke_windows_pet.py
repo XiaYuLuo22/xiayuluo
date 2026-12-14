@@ -271,7 +271,7 @@ def verify_text_greeting(client):
     raise RuntimeError('The installed app never published its automatic text greeting.')
 
 
-def verify_selected_voice(client):
+def verify_selected_voice(client, data_dir):
     speech = client.get('/api/speech').raise_for_status().json()
     if speech['available'] or speech['enabled'] or speech['speaking'] or speech['voices']:
         raise RuntimeError('The installed app started desktop playback with an old voice preference.')
@@ -290,9 +290,16 @@ def verify_selected_voice(client):
     preview = client.post(path + '/preview', json={'confirm': True})
     if preview.status_code != 409 or 'BREEZE_API_KEY' not in preview.json()['detail']:
         raise RuntimeError('The installed app attempted synthesis without a Breeze Blue key.')
+    key = 'brz_windows_setup_fixture'
+    saved = client.post(path + '/credential', json={'api_key': key}).raise_for_status()
+    if not saved.json()['key_ready'] or saved.json()['enabled'] or key in saved.text:
+        raise RuntimeError('Saving a Breeze credential did not immediately unlock opt-in voice setup.')
+    encrypted_key = (data_dir / 'breeze-key.dpapi').read_bytes()
+    if not encrypted_key or key.encode('ascii') in encrypted_key:
+        raise RuntimeError('The packaged app did not encrypt the fixture credential.')
     outputs = client.get(path + '/outputs').raise_for_status().json()['items']
     result = {'voice_id': selected['voice_id'], 'key_required': True, 'output_devices': len(outputs),
-              'tone': 'no output endpoint on runner'}
+              'encrypted_key_save': 'passed', 'tone': 'no output endpoint on runner'}
     if outputs:
         target = next((device for device in outputs if device['default']), None)
         if target is None:
@@ -359,7 +366,7 @@ def verify(executable, version, evidence=None):
                     raise RuntimeError('Windows launch did not enter the native desktop pet.')
                 startup_greeting = verify_text_greeting(client)
                 wait_for_companion(client, FIRST_LINE)
-                voice = verify_selected_voice(client)
+                voice = verify_selected_voice(client, Path(env['ASSISTANT_DATA_DIR']))
                 learning = verify_mouse_learning(client)
                 change_mode(client, user32, handle, enabled=False)
                 original = window_status(user32, handle)
@@ -402,6 +409,10 @@ def verify(executable, version, evidence=None):
                 if learning_status['enabled'] or learning_status['active']:
                     raise RuntimeError('Pausing mouse learning did not persist across a restart.')
                 report['mouse_learning']['pause_persists'] = True
+                voice = client.get('/api/breeze-speech').raise_for_status().json()
+                if not voice['key_ready'] or voice['enabled']:
+                    raise RuntimeError('The encrypted Breeze credential or playback opt-in did not survive restart.')
+                report['breeze_speech']['encrypted_key_reload'] = 'passed'
             report['companion_memory_after_restart'] = 'passed'
             return report
         except Exception as error:

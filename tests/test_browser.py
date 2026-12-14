@@ -13,6 +13,7 @@ import socket
 import sys
 from threading import Thread
 import time
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -1170,11 +1171,12 @@ def test_download_update_button_checks_then_installs_inside_app(page, available,
         assert installed == [{'confirm': True}]
 
 
-def test_desktop_chat_uses_text_until_the_breeze_voice_is_configured(browser_app):
+def test_desktop_chat_uses_text_until_the_breeze_voice_is_configured(browser_app, monkeypatch):
     _, app = browser_app
     app.state.presentation = 'desktop'
     app.state.native_window_open = True
     app.state.breeze_speech.platform = 'win32'
+    monkeypatch.setitem(sys.modules, 'win32crypt', SimpleNamespace(CryptProtectData=lambda *_: b'fixture-encrypted-key'))
     with browser_room(browser_app) as page:
         calls = []
         page.on('request', lambda request: calls.append(request.url) if '/api/speech' in request.url else None)
@@ -1183,6 +1185,7 @@ def test_desktop_chat_uses_text_until_the_breeze_voice_is_configured(browser_app
         playwright_api.expect(page.locator('#breeze-speech-card')).to_be_visible()
         playwright_api.expect(page.locator('#breeze-key-status')).to_contain_text('BREEZE_API_KEY')
         playwright_api.expect(page.locator('#breeze-preview')).to_be_disabled()
+        playwright_api.expect(page.locator('#breeze-volume-mixer')).to_be_visible()
         assert page.locator('#speech-personalization, #reply-speech-setting').count() == 0
         page.locator('[data-view="chat"]').click()
         assert page.locator('#reply-speech, #stop-speaking').count() == 0
@@ -1191,6 +1194,15 @@ def test_desktop_chat_uses_text_until_the_breeze_voice_is_configured(browser_app
         playwright_api.expect(page.locator('.message.assistant .message-body').last).to_have_text('你好，这是流式回复。')
         playwright_api.expect(page.locator('#stop')).to_be_hidden()
         assert not calls
+        key = 'brz_browser_only_fixture'
+        page.locator('[data-view="settings"]').click()
+        page.locator('#breeze-key').fill(key)
+        with page.expect_request('**/api/breeze-speech/credential') as request:
+            page.locator('#breeze-key-save').click()
+        assert request.value.post_data_json == {'api_key': key}
+        playwright_api.expect(page.locator('#breeze-key')).to_have_value('')
+        playwright_api.expect(page.locator('#breeze-preview')).to_be_enabled()
+        assert not page.locator('#breeze-enabled').is_checked()
 
 
 def test_startup_history_restore_does_not_override_user_navigation(page, browser_app):

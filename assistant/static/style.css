@@ -258,6 +258,8 @@ kbd { font-size: 9px; margin-left: auto; border: 1px solid var(--line); border-r
 .local-controls input[type="number"], .local-controls select, .local-controls textarea { width: 100%; display: block; min-width: 0; margin-top: 5px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); color: var(--ink); font-size: 12px; }
 .local-controls textarea { resize: vertical; }
 .control-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 15px; }
+#breeze-key-form { margin-bottom: 15px; }
+#breeze-key { flex: 0 1 340px; min-width: 0; padding: 9px 11px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); color: var(--ink); }
 .training-details { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 9px 16px; margin: 16px 0; font-size: 11px; line-height: 1.7; }
 .training-details dt { color: var(--muted); }
 .training-details dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }

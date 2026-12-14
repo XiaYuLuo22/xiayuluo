@@ -20,6 +20,8 @@ SAMPLE_RATE = 24000
 VOICE_URL = f'https://api.breeze.blue/v1/text-to-speech/{VOICE_ID}/stream'
 PREVIEW = '嗨，回来啦。我是夏鱼洛。今天有碰到什么好玩的事吗？'
 MAX_PCM_BYTES = SAMPLE_RATE * 2 * 180
+KEY_PATTERN = re.compile(r'brz_[!-~]{1,240}')
+DPAPI_NO_UI = 1
 
 
 class BreezeError(ValueError):
@@ -87,9 +89,13 @@ class BreezeSpeech:
     def __init__(self, directory, key, *, ready, begin_output, end_output, platform=None,
                  transport=None, player=play_audio):
         self.path = Path(directory) / 'breeze-speech.json'
+        self.key_path = self.path.with_name('breeze-key.dpapi')
         self._key = key
+        self._key_load_failed = False
         self.ready, self.begin_output, self.end_output = ready, begin_output, end_output
         self.platform = platform or sys.platform
+        if self.platform == 'win32':
+            self._load_key()
         self.transport, self.player = transport, player
         self.enabled, self.output_id = False, None
         self.generation = 0
@@ -130,19 +136,67 @@ class BreezeSpeech:
         return value
 
     def _save(self, enabled, output_id):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        data = json.dumps({'schema': 1, 'enabled': enabled, 'device': output_id}).encode('utf-8')
+        self._write(self.path, data)
+        self.enabled, self.output_id = enabled, output_id
+
+    @staticmethod
+    def _write(path, data):
+        path.parent.mkdir(parents=True, exist_ok=True)
         temporary = None
         try:
-            with NamedTemporaryFile('w', encoding='utf-8', dir=self.path.parent, delete=False) as stream:
+            with NamedTemporaryFile('wb', dir=path.parent, delete=False) as stream:
                 temporary = Path(stream.name)
-                json.dump({'schema': 1, 'enabled': enabled, 'device': output_id}, stream)
+                stream.write(data)
                 stream.flush()
                 os.fsync(stream.fileno())
-            temporary.replace(self.path)
+            temporary.replace(path)
         finally:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
-        self.enabled, self.output_id = enabled, output_id
+
+    def _load_key(self):
+        try:
+            with self.key_path.open('rb') as stream:
+                blob = stream.read(4097)
+            if not 0 < len(blob) <= 4096:
+                raise ValueError('Invalid saved credential size')
+            import win32crypt
+
+            _, data = win32crypt.CryptUnprotectData(blob, None, None, None, DPAPI_NO_UI)
+            key = data.decode('ascii')
+            if not KEY_PATTERN.fullmatch(key):
+                raise ValueError('Invalid saved credential')
+            self._key = key
+        except FileNotFoundError:
+            return
+        except Exception:
+            # A credential copied from a different Windows account cannot be unsealed.
+            self._key = ''
+            self._key_load_failed = True
+
+    def save_key(self, value):
+        key = value.strip() if isinstance(value, str) else ''
+        if not KEY_PATTERN.fullmatch(key):
+            raise BreezeError('API Key 格式不正确，请粘贴 Breeze Blue 控制台生成的完整密钥。')
+        if self.job is not None:
+            raise BreezeError('请先停止当前朗读或测试音，再保存 API Key。')
+        try:
+            import win32crypt
+
+            blob = win32crypt.CryptProtectData(key.encode('ascii'), 'Xiayuluo Breeze Blue',
+                                                None, None, None, DPAPI_NO_UI)
+        except Exception:
+            raise BreezeError('Windows 无法加密保存 API Key，请检查当前 Windows 账户。') from None
+        if key != self._key:
+            # Disable consent for the old account before replacing its credential.
+            if self.enabled:
+                self._save(False, self.output_id)
+            self.generation += 1
+        self._write(self.key_path, blob)
+        self._key, self._key_load_failed = key, False
+        self.message = 'API Key 已在本机加密保存。'
+        return self.status()
 
     @property
     def available(self):
@@ -150,19 +204,21 @@ class BreezeSpeech:
 
     @property
     def key_ready(self):
-        return bool(re.fullmatch(r'brz_[!-~]{1,240}', self._key))
+        return bool(KEY_PATTERN.fullmatch(self._key))
 
     @property
     def key_issue(self):
+        if self._key_load_failed:
+            return '无法读取保存的 Breeze API Key，请在当前 Windows 账户重新保存。'
         return ('BREEZE_API_KEY 格式不正确，请核对 Breeze Blue 的 API Key。' if self._key else
-                '请在本机 .env 填写 BREEZE_API_KEY，再重启夏鱼洛。')
+                '还没有配置 Breeze API Key。请在下方保存，或在本机 .env 填写 BREEZE_API_KEY 后重启。')
 
     def status(self):
         return {'available': self.available, 'enabled': self.enabled, 'key_ready': self.key_ready,
                 'provider': 'Breeze Blue', 'voice_name': VOICE_NAME, 'voice_id': VOICE_ID,
                 'busy': self.job is not None, 'phase': self.phase, 'output': self.output,
                 'output_id': self.output_id,
-                'message': self.message or ('' if self.key_ready else self.key_issue)}
+                'key_issue': '' if self.key_ready else self.key_issue, 'message': self.message}
 
     def outputs(self):
         try:
@@ -242,7 +298,10 @@ class BreezeSpeech:
                 if not result:
                     raise PlaybackError('Windows 播放设备没有收到声音。')
                 self.output = result
-                self.message = f'声音已播放到「{result["device"]}」。'
+                if job.source == 'tone':
+                    self.message = f'已向「{result["device"]}」送出三声测试音。听不到时，检查设备和音量混合器。'
+                else:
+                    self.message = f'朗读音频已送到「{result["device"]}」。'
         except asyncio.CancelledError:
             job.cancelled.set()
         except (BreezeError, PlaybackError) as error:
