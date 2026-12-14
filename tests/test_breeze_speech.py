@@ -10,8 +10,9 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from assistant.breeze_speech import BreezeError, BreezeSpeech, PREVIEW, VOICE_ID, VOICE_URL, synthesize
+from assistant.breeze_speech import BreezeError, BreezeSpeech, LOCAL_PREVIEW, PREVIEW, VOICE_ID, VOICE_URL, synthesize
 from assistant.config import Settings
+from assistant.local_speech import VOICE_ID as LOCAL_VOICE_ID
 from assistant.voice import DesktopVoice
 from conftest import events
 from test_mobile import pair, phone
@@ -82,6 +83,7 @@ def test_native_preview_enable_greeting_and_reply_use_only_the_selected_voice(cl
     speech.player = play
     assert client.post(PATH + '/preview', json={'confirm': True}).status_code == 409
     app.state.presentation, app.state.native_window_open = 'desktop', True
+    client.post(PATH + '/voice', json={'voice_source': 'breeze'}).raise_for_status()
     status = client.get(PATH).json()
     assert status['voice_id'] == VOICE_ID and status['key_ready'] and not status['enabled']
     assert 'brz_fixture' not in json.dumps(status)
@@ -105,7 +107,8 @@ def test_native_preview_enable_greeting_and_reply_use_only_the_selected_voice(cl
     assert calls == [PREVIEW, app.state.startup_greeting['message'], '你好，一起开始吧。']
     assert len(played) == 3 and gating == ['preview', 'resume', 'greeting', 'resume', 'chat', 'resume']
     assert previous.read_bytes() == original
-    assert set(json.loads((tmp_path / 'breeze-speech.json').read_text())) == {'schema', 'enabled', 'device'}
+    assert json.loads((tmp_path / 'breeze-speech.json').read_text()) == {
+        'schema': 2, 'enabled': True, 'device': None, 'voice_source': 'breeze'}
 
 
 def test_breeze_preview_rejects_phone_and_missing_credentials_but_local_tone_works(client_factory, tmp_path):
@@ -114,6 +117,7 @@ def test_breeze_preview_rejects_phone_and_missing_credentials_but_local_tone_wor
     app.state.presentation, app.state.native_window_open = 'desktop', True
     speech = app.state.breeze_speech
     speech.platform = 'win32'
+    client.post(PATH + '/voice', json={'voice_source': 'breeze'}).raise_for_status()
     tones = []
 
     def play(data, device, cancelled):
@@ -132,6 +136,54 @@ def test_breeze_preview_rejects_phone_and_missing_credentials_but_local_tone_wor
     status = wait_for_playback(client)
     assert status['output']['frames'] == 9600 and tones == [True]
     assert '三声测试音' in status['message'] and 'BREEZE_API_KEY' in status['key_issue']
+
+
+def test_bundled_voice_migrates_the_output_and_plays_without_a_key(client_factory, tmp_path, monkeypatch):
+    import numpy as np
+
+    rendered = []
+    def segments(text, cancelled):
+        rendered.append(text)
+        yield np.array([.08] * 480, dtype=np.float32)
+
+    monkeypatch.setattr('assistant.server.LocalVoice', lambda: SimpleNamespace(available=True, segments=segments))
+    output_id = 'f' * 24
+    original = json.dumps({'schema': 1, 'enabled': True, 'device': output_id}).encode()
+    profile = tmp_path / 'breeze-speech.json'
+    profile.write_bytes(original)
+    client, _ = client_factory()
+    app = client.app
+    app.state.presentation, app.state.native_window_open = 'desktop', True
+    speech = app.state.breeze_speech
+    speech.platform = 'win32'
+    speech.transport = httpx.MockTransport(lambda _: pytest.fail('Local playback accessed an online provider'))
+
+    def play(samples, device, cancelled):
+        assert device == output_id and not cancelled()
+        waveform, = samples
+        return {'device': 'Fixture headphones', 'frames': len(waveform)}
+
+    speech.player = play
+    status = client.get(PATH).json()
+    assert status['voice_id'] == LOCAL_VOICE_ID and status['voice_ready'] and status['enabled'] and not status['key_ready']
+    assert status['output_id'] == output_id and profile.read_bytes() == original
+    client.post(PATH + '/preview', json={}).raise_for_status()
+    result = wait_for_playback(client)
+    assert result['output']['frames'] == 480 and result['rendered'] == {'frames': 480, 'sample_rate': 24000}
+    assert rendered == [LOCAL_PREVIEW]
+    app.state.native_startup_requested = True
+    deadline = monotonic() + 3
+    while app.state.startup_greeting is None and monotonic() < deadline:
+        sleep(.04)
+    wait_for_playback(client)
+    assert rendered[-1] == app.state.startup_greeting['message']
+    switched = client.post(PATH + '/voice', json={'voice_source': 'breeze'}).raise_for_status().json()
+    assert switched['voice_id'] == VOICE_ID and not switched['enabled']
+    assert client.post(PATH, json={'enabled': True, 'confirm': True}).status_code == 409
+    local = client.post(PATH + '/voice', json={'voice_source': 'local'}).raise_for_status().json()
+    assert local['voice_ready'] and not local['enabled']
+    assert client.post(PATH, json={'enabled': True}).raise_for_status().json()['enabled']
+    assert profile.exists() and json.loads(profile.read_text())['voice_source'] == 'local'
 
 
 def test_save_breeze_key_locally_without_restarting_or_enabling_speech(client_factory, tmp_path, monkeypatch):
@@ -153,6 +205,7 @@ def test_save_breeze_key_locally_without_restarting_or_enabling_speech(client_fa
     path = PATH + '/credential'
     assert client.post(path, json={'api_key': key}).status_code == 409
     app.state.presentation, app.state.native_window_open = 'desktop', True
+    client.post(PATH + '/voice', json={'voice_source': 'breeze'}).raise_for_status()
     assert client.post(path, json={'api_key': key}, headers={'X-Assistant-Token': ''}).status_code == 403
     assert client.post(path, json={'api_key': key}, headers={'X-Xiayuluo-Voice-Device': 'phone:test'}).status_code == 403
     malformed = 'invalid-private-key-fixture'

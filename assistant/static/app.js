@@ -73,16 +73,24 @@ const nativeControlOwner = () => localTrainingOwner() && state.status?.runtime?.
 let breezeInfo, breezeRequest, breezeChanging = false, breezeRevision = 0;
 function renderBreezeSpeech(info) {
   breezeInfo = info;
+  const local = info.voice_source === 'local';
   $('#breeze-speech-card').hidden = !info.available;
+  $('#speech-voice-source').value = info.voice_source;
+  $('#speech-voice-source').disabled = breezeChanging;
+  $('#speech-voice-source').querySelector('[value="local"]').disabled = !info.local_ready;
+  $('#local-speech-note').hidden = !local;
+  $('#local-speech-note').textContent = info.voice_ready ? '声音在电脑上合成，无需联网或 API Key。' : info.voice_issue;
+  $('#breeze-online-options').hidden = local;
   $('#breeze-enabled').checked = info.enabled;
-  $('#breeze-enabled').disabled = breezeChanging || (!info.key_ready && !info.enabled);
+  $('#breeze-enabled').disabled = breezeChanging || (!info.voice_ready && !info.enabled);
   $('#breeze-key-save').disabled = breezeChanging || info.busy;
-  $('#breeze-preview').disabled = breezeChanging || !info.key_ready || info.busy;
+  $('#breeze-preview').disabled = breezeChanging || !info.voice_ready || info.busy;
+  $('#breeze-preview').textContent = local ? '试听本地音色' : '试听机灵版';
   $('#breeze-output-test').disabled = breezeChanging || info.busy;
   $('#breeze-stop').disabled = breezeChanging || !info.busy;
   $('#chat-breeze-stop').hidden = $('#room-breeze-stop').hidden = !info.busy;
   $('#breeze-key-status').textContent = info.key_ready ? '已读取本机 Breeze API Key。' : info.key_issue;
-  $('#breeze-status').textContent = info.message || (info.key_ready ? (info.enabled ? '朗读已开启。' : '可以先试听，再开启朗读。')
+  $('#breeze-status').textContent = info.message || (info.voice_ready ? (info.enabled ? '朗读已开启。' : '可以先试听，再开启朗读。')
     : '可先播放三声本地测试音，检查耳机或扬声器。');
 }
 async function refreshBreezeSpeech() {
@@ -126,12 +134,14 @@ async function changeBreezeSpeech(suffix, payload) {
 }
 $('#breeze-enabled').addEventListener('change', guarded(async (event) => {
   const enabled = event.target.checked;
-  if (enabled && !confirm('开启后会将问候、陪伴和回复的朗读文字发送给 Breeze Blue，使用你的 Breeze 账户额度。现在开启？')) {
+  if (enabled && breezeInfo?.voice_source === 'breeze'
+      && !confirm('开启后会将问候、陪伴和回复的朗读文字发送给 Breeze Blue，使用你的 Breeze 账户额度。现在开启？')) {
     event.target.checked = false;
     return;
   }
   await changeBreezeSpeech('', { enabled, confirm: enabled });
 }));
+$('#speech-voice-source').addEventListener('change', guarded((event) => changeBreezeSpeech('/voice', { voice_source: event.target.value })));
 $('#breeze-preview').addEventListener('click', guarded(() => changeBreezeSpeech('/preview', { confirm: true })));
 $('#breeze-output-test').addEventListener('click', guarded(() => changeBreezeSpeech('/output-test')));
 $('#breeze-volume-mixer').addEventListener('click', guarded(() => post('/api/breeze-speech/volume-mixer')));

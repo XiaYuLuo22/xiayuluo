@@ -30,7 +30,8 @@ from .update_startup import StartupBackgroundGate
 from .autonomy import AutonomyController
 from .autonomy_planner import AutonomyPlanner
 from .companion import Companion, PetPreferences, casual_greeting
-from .breeze_speech import BreezeSpeech, PREVIEW
+from .breeze_speech import BreezeSpeech, LOCAL_PREVIEW, PREVIEW
+from .local_speech import LocalVoice
 from .visual_loop import VisualLoop
 from .visual_capture import MSSFrameSource
 from .voice_consent import VoiceConsents
@@ -106,6 +107,10 @@ class BreezeSpeechRequest(BreezeConsent):
 
 class BreezeOutputRequest(Payload):
     device: str | None = Field(pattern='^[a-f0-9]{24}$')
+
+
+class SpeechVoiceRequest(Payload):
+    voice_source: Literal['local', 'breeze']
 
 
 class VoiceTokenRequest(Payload):
@@ -338,10 +343,11 @@ def create_app(settings=None, *, memory=None, transport=None):
             voice.end_playback()
 
     speech = app.state.breeze_speech = BreezeSpeech(settings.data_dir, settings.breeze_api_key,
-        ready=native_control_ready, begin_output=begin_speaker_output, end_output=end_speaker_output)
+        ready=native_control_ready, begin_output=begin_speaker_output, end_output=end_speaker_output,
+        local_voice=LocalVoice())
 
     def speak(text, source, generation=None):
-        if speech.enabled and speech.available and speech.key_ready:
+        if speech.enabled and speech.available and speech.voice_ready:
             with suppress(ValueError):
                 speech.say(text, source=source, generation=generation)
 
@@ -814,6 +820,16 @@ def create_app(settings=None, *, memory=None, transport=None):
         except ValueError as error:
             raise HTTPException(409, str(error)) from error
 
+    @app.post('/api/breeze-speech/voice', dependencies=auth)
+    async def speech_voice(body: SpeechVoiceRequest, request: Request):
+        breeze_ready(request)
+        try:
+            return await speech.select_voice(body.voice_source)
+        except ValueError as error:
+            raise HTTPException(409, str(error)) from error
+        except OSError as error:
+            raise HTTPException(409, '无法保存本机音色。') from error
+
     @app.post('/api/breeze-speech/output', dependencies=auth)
     async def breeze_output(body: BreezeOutputRequest, request: Request):
         breeze_ready(request)
@@ -835,6 +851,8 @@ def create_app(settings=None, *, memory=None, transport=None):
     @app.post('/api/breeze-speech/preview', dependencies=auth)
     async def breeze_preview(body: BreezeConsent, request: Request):
         breeze_owner(request)
+        if speech.voice_source == 'local':
+            return start_breeze_playback(request, LOCAL_PREVIEW, 'preview')
         if not body.confirm:
             raise HTTPException(409, '请确认将试听短句发送给 Breeze Blue。')
         return start_breeze_playback(request, PREVIEW, 'preview')

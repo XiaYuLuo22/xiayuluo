@@ -60,6 +60,13 @@ def verify(old, new, baseline):
         voice_profile = user_data / 'speech.json'
         voice_settings = b'{"schema":1,"enabled":true,"voice_id":"azure-speech-xiaoyi"}'
         voice_profile.write_bytes(voice_settings)
+        breeze_profile = user_data / 'breeze-speech.json'
+        output_id = 'a' * 24
+        if version(baseline) >= (0, 1, 43):
+            breeze_settings = json.dumps({'schema': 1, 'enabled': False, 'device': output_id}).encode()
+            breeze_profile.write_bytes(breeze_settings)
+        else:
+            breeze_settings = None
         memory = MemoryStore(user_data / 'memory.sqlite3')
         try:
             session = memory.create_session()['id']
@@ -90,6 +97,12 @@ def verify(old, new, baseline):
             status = client.get(f'{base}/api/status', params={'session_id': session}, headers=headers).raise_for_status().json()
             if status['memory']['temporary'] != 0:
                 raise RuntimeError('The in-memory context did not reset on process startup.')
+            if breeze_settings is not None:
+                speech = client.get(f'{base}/api/breeze-speech', headers=headers).raise_for_status().json()
+                if speech['output_id'] != output_id or speech['enabled']:
+                    raise RuntimeError('A package did not preserve the former output choice and playback switch.')
+                if status['runtime']['version'] == __version__ and (speech['voice_source'] != 'local' or not speech['voice_ready']):
+                    raise RuntimeError('The overinstalled app did not make the local voice available.')
 
         command = [str(program / 'Xiayuluo.exe')]
         trace('Start and inspect the installed baseline')
@@ -105,6 +118,8 @@ def verify(old, new, baseline):
             raise RuntimeError('Overinstall modified an unrecognized file during old model cleanup.')
         if voice_profile.read_bytes() != voice_settings:
             raise RuntimeError('Overinstall modified the old user voice settings.')
+        if breeze_settings is not None and breeze_profile.read_bytes() != breeze_settings:
+            raise RuntimeError('Overinstall rewrote an existing Breeze voice preference file.')
         database = sqlite3.connect(user_data / 'memory.sqlite3')
         try:
             companion = database.execute('SELECT message, next_topic FROM companion_history LIMIT 1').fetchone()
@@ -127,6 +142,7 @@ def verify(old, new, baseline):
             'companion_style_schema': 'passed',
             'temporary_memory_reset_after_restart': True, 'desktop_pet_assets_sha256': hashes,
             'old_voice_assets_removed': len(old_voice_files), 'saved_voice_settings_unchanged': True,
+            'breeze_output_and_switch_retained': breeze_settings is not None,
             'scope': 'Windows hosted runner, manual EXE overinstall, isolated fixture data'}
 
 

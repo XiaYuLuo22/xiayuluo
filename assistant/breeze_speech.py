@@ -1,6 +1,7 @@
-"""Opt-in Windows playback for the selected Breeze Blue voice."""
+"""Windows playback for the bundled voice and opt-in Breeze Blue voice."""
 import asyncio
 from dataclasses import dataclass, field
+from itertools import chain
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ from threading import Event
 
 import httpx
 
+from .local_speech import LocalSpeechError, VOICE_ID as LOCAL_VOICE_ID, VOICE_NAME as LOCAL_VOICE_NAME
 from .speech_output import PlaybackError, output_devices, play_pcm, play_test_tone
 
 
@@ -19,6 +21,7 @@ VOICE_NAME = '大肥鱼·机灵版'
 SAMPLE_RATE = 24000
 VOICE_URL = f'https://api.breeze.blue/v1/text-to-speech/{VOICE_ID}/stream'
 PREVIEW = '嗨，回来啦。我是夏鱼洛。今天有碰到什么好玩的事吗？'
+LOCAL_PREVIEW = '嗨，你回来啦！今天有什么好玩的事吗？'
 MAX_PCM_BYTES = SAMPLE_RATE * 2 * 180
 KEY_PATTERN = re.compile(r'brz_[!-~]{1,240}')
 DPAPI_NO_UI = 1
@@ -71,23 +74,25 @@ async def synthesize(text, key, *, transport=None):
 def play_audio(pcm, output_id, cancelled):
     if pcm is None:
         return play_test_tone(1.0, cancelled, output_id=output_id)
-    import numpy as np
+    if isinstance(pcm, bytes):
+        import numpy as np
 
-    samples = np.frombuffer(pcm, dtype='<i2').astype(np.float32) / 32768
-    return play_pcm((samples,), SAMPLE_RATE, cancelled, output_id=output_id)
+        pcm = (np.frombuffer(pcm, dtype='<i2').astype(np.float32) / 32768,)
+    return play_pcm(pcm, SAMPLE_RATE, cancelled, output_id=output_id)
 
 
 @dataclass
 class Playback:
     text: str
     source: str
+    voice_source: str
     output_id: str | None
     cancelled: Event = field(default_factory=Event)
 
 
 class BreezeSpeech:
     def __init__(self, directory, key, *, ready, begin_output, end_output, platform=None,
-                 transport=None, player=play_audio):
+                 transport=None, player=play_audio, local_voice=None):
         self.path = Path(directory) / 'breeze-speech.json'
         self.key_path = self.path.with_name('breeze-key.dpapi')
         self._key = key
@@ -97,15 +102,24 @@ class BreezeSpeech:
         if self.platform == 'win32':
             self._load_key()
         self.transport, self.player = transport, player
-        self.enabled, self.output_id = False, None
+        self.local_voice = local_voice
+        self.voice_source = 'local' if local_voice is not None else 'breeze'
+        self.enabled, self.output_id = self.local_ready, None
         self.generation = 0
         self.job = self.task = None
         self.phase, self.message, self.output = 'idle', '', None
+        self.rendered = None
         try:
             previous = self._read(self.path)
             if previous is not None:
-                if previous.get('schema') != 1 or type(previous.get('enabled')) is not bool:
+                schema = previous.get('schema')
+                if schema not in (1, 2) or type(previous.get('enabled')) is not bool:
                     raise ValueError('Invalid speech settings')
+                if schema == 2:
+                    voice_source = previous.get('voice_source')
+                    if voice_source not in ('local', 'breeze'):
+                        raise ValueError('Invalid voice source')
+                    self.voice_source = voice_source
                 self.output_id = self._device_id(previous.get('device'))
                 self.enabled = previous['enabled']
             else:
@@ -113,6 +127,7 @@ class BreezeSpeech:
                 if previous is not None:
                     self.output_id = self._device_id(previous.get('device'))
         except (OSError, TypeError, ValueError):
+            self.enabled = False
             self.message = '朗读设置无法读取，请重新选择播放设备和朗读开关。'
 
     @staticmethod
@@ -135,10 +150,12 @@ class BreezeSpeech:
             raise ValueError('Invalid speech settings')
         return value
 
-    def _save(self, enabled, output_id):
-        data = json.dumps({'schema': 1, 'enabled': enabled, 'device': output_id}).encode('utf-8')
+    def _save(self, enabled, output_id, *, voice_source=None):
+        voice_source = voice_source or self.voice_source
+        data = json.dumps({'schema': 2, 'enabled': enabled, 'device': output_id,
+                           'voice_source': voice_source}).encode('utf-8')
         self._write(self.path, data)
-        self.enabled, self.output_id = enabled, output_id
+        self.enabled, self.output_id, self.voice_source = enabled, output_id, voice_source
 
     @staticmethod
     def _write(path, data):
@@ -190,7 +207,7 @@ class BreezeSpeech:
             raise BreezeError('Windows 无法加密保存 API Key，请检查当前 Windows 账户。') from None
         if key != self._key:
             # Disable consent for the old account before replacing its credential.
-            if self.enabled:
+            if self.enabled and self.voice_source == 'breeze':
                 self._save(False, self.output_id)
             self.generation += 1
         self._write(self.key_path, blob)
@@ -213,11 +230,27 @@ class BreezeSpeech:
         return ('BREEZE_API_KEY 格式不正确，请核对 Breeze Blue 的 API Key。' if self._key else
                 '还没有配置 Breeze API Key。请在下方保存，或在本机 .env 填写 BREEZE_API_KEY 后重启。')
 
+    @property
+    def local_ready(self):
+        return self.local_voice is not None and self.local_voice.available
+
+    @property
+    def voice_ready(self):
+        return self.local_ready if self.voice_source == 'local' else self.key_ready
+
+    @property
+    def voice_issue(self):
+        return ('未找到本地音色，请使用包含音色的 Windows 安装包。'
+                if self.voice_source == 'local' else self.key_issue)
+
     def status(self):
+        local = self.voice_source == 'local'
         return {'available': self.available, 'enabled': self.enabled, 'key_ready': self.key_ready,
-                'provider': 'Breeze Blue', 'voice_name': VOICE_NAME, 'voice_id': VOICE_ID,
-                'busy': self.job is not None, 'phase': self.phase, 'output': self.output,
-                'output_id': self.output_id,
+                'provider': '本地合成' if local else 'Breeze Blue', 'voice_source': self.voice_source,
+                'voice_name': LOCAL_VOICE_NAME if local else VOICE_NAME, 'voice_id': LOCAL_VOICE_ID if local else VOICE_ID,
+                'voice_ready': self.voice_ready, 'voice_issue': '' if self.voice_ready else self.voice_issue,
+                'local_ready': self.local_ready, 'busy': self.job is not None, 'phase': self.phase,
+                'output': self.output, 'output_id': self.output_id, 'rendered': self.rendered,
                 'key_issue': '' if self.key_ready else self.key_issue, 'message': self.message}
 
     def outputs(self):
@@ -229,13 +262,24 @@ class BreezeSpeech:
                 for device in output_devices(sounddevice)]
 
     async def configure(self, enabled, *, confirm):
-        if enabled and not confirm:
+        if enabled and self.voice_source == 'breeze' and not confirm:
             raise ValueError('请确认将要朗读的文字发送给 Breeze Blue。')
-        if enabled and not self.key_ready:
-            raise ValueError(self.key_issue)
+        if enabled and not self.voice_ready:
+            raise ValueError(self.voice_issue)
         self._save(enabled, self.output_id)
         await self.stop()
-        self.message = '已开启大肥鱼·机灵版朗读。' if enabled else '朗读已关闭。'
+        self.message = '朗读已开启。' if enabled else '朗读已关闭。'
+        return self.status()
+
+    async def select_voice(self, voice_source):
+        if voice_source == self.voice_source:
+            return self.status()
+        if voice_source == 'local' and not self.local_ready:
+            raise ValueError('未找到本地音色，请使用包含音色的 Windows 安装包。')
+        self._save(self.enabled and voice_source == 'local', self.output_id, voice_source=voice_source)
+        await self.stop()
+        self.output = self.rendered = None
+        self.message = '已选择本地音色。' if voice_source == 'local' else '已选择大肥鱼·机灵版。'
         return self.status()
 
     async def select_output(self, output_id):
@@ -256,15 +300,16 @@ class BreezeSpeech:
             return
         if self.job is not None:
             raise ValueError('当前声音还在播放或生成，请先停止。')
-        if source != 'tone' and not self.key_ready:
-            raise ValueError(self.key_issue)
+        if source != 'tone' and not self.voice_ready:
+            raise ValueError(self.voice_issue)
         if source not in ('preview', 'tone') and not self.enabled:
             return
         text = spoken_text(text)
         if not text and source != 'tone':
             return
-        self.job = Playback(text, source, self.output_id)
+        self.job = Playback(text, source, self.voice_source, self.output_id)
         self.phase, self.message, self.output = 'queued', '声音已排队。', None
+        self.rendered = None
         self.task = asyncio.create_task(self._play(self.job))
 
     async def stop(self, source=None):
@@ -284,8 +329,21 @@ class BreezeSpeech:
                 return
             data = None
             if job.source != 'tone':
-                self.phase, self.message = 'synthesizing', '正在通过 Breeze Blue 合成声音…'
-                data = await synthesize(job.text, self._key, transport=self.transport)
+                self.phase = 'synthesizing'
+                if job.voice_source == 'local':
+                    self.message = '正在本机合成声音…'
+                    segments = self.local_voice.segments(job.text, job.cancelled.is_set)
+                    first = await asyncio.to_thread(next, segments, None)
+                    if job.cancelled.is_set():
+                        return
+                    if first is None:
+                        raise PlaybackError('本地音色未生成可播放的声音。')
+                    self.rendered = {'frames': len(first), 'sample_rate': SAMPLE_RATE}
+                    data = chain((first,), segments)
+                else:
+                    self.message = '正在通过 Breeze Blue 合成声音…'
+                    data = await synthesize(job.text, self._key, transport=self.transport)
+                    self.rendered = {'frames': len(data) // 2, 'sample_rate': SAMPLE_RATE}
             if job.cancelled.is_set() or not self.available:
                 return
             if not self.begin_output(job.source):
@@ -304,7 +362,7 @@ class BreezeSpeech:
                     self.message = f'朗读音频已送到「{result["device"]}」。'
         except asyncio.CancelledError:
             job.cancelled.set()
-        except (BreezeError, PlaybackError) as error:
+        except (BreezeError, LocalSpeechError, PlaybackError) as error:
             self.message = str(error)
         except Exception:
             self.message = '播放声音失败，请检查 Windows 播放设备。'

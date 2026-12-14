@@ -79,6 +79,8 @@ py -3 -m venv .venv
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -c requirements.lock -e ".[app,desktop,voice,build]"
 .\.venv\Scripts\python.exe tools\prepare_voice_model.py
+.\.venv\Scripts\python.exe -m tools.prepare_sensevoice
+.\.venv\Scripts\python.exe -m tools.prepare_local_speech
 .\.venv\Scripts\python.exe tools\build_desktop.py
 ```
 

@@ -36,11 +36,12 @@ Windows App 每次打开时显示一次本地文字问候，桌宠小窗会用�
 
 ## Windows 朗读与 Android 本地音色
 
-Windows 可以开启「大肥鱼·机灵版」朗读。它通过 Breeze Blue 使用音色 `voc_u3nxkd5578wc`，用量由配置密钥的 Breeze 账户承担。 [Breeze Blue 音色页](https://breezeblue.ai/zh/voice-library/dafeiyu-clever-girl-voice-vu3nxkd5578wc)
+Windows 0.1.45 自带「本地清亮女声」。使用 sherpa-onnx 的 Kokoro 1.1 中文 INT8 转换和音色 `zf_028`，在 CPU 上免费合成。问候、陪伴和回复使用同一音色。新安装默认开启本地朗读，旧版升级沿用已保存的朗读开关和输出设备。 [Kokoro 模型与许可证](https://huggingface.co/hexgrad/Kokoro-82M-v1.1-zh)
 
-1. 从 Breeze Blue 控制台取得 API Key，在「设置 → 夏鱼洛的声音」粘贴并保存。保存后即可试听。密钥由当前 Windows 账户加密保存，也可以继续用本机 `.env` 中的 `BREEZE_API_KEY`。
-2. 选择播放设备，点「播放测试音」。耳机或扬声器应播放三声本地提示音。如果没听见，点「打开音量混合器」，检查当前输出设备和夏鱼洛的音量。
-3. 点「试听机灵版」。确认后开启「朗读问候、陪伴和回复」。试听和朗读只将要念的文字送去合成。
+1. 在「设置 → 夏鱼洛的声音」选择「本地清亮女声」，点「试听本地音色」。打开「朗读问候、陪伴和回复」即可让夏鱼洛开口。
+2. 如果试听听不到，点「播放测试音」检查三声本地提示音。也可以打开音量混合器检查当前输出设备和夏鱼洛的音量。
+
+设置里也可选择 Breeze Blue 的「大肥鱼·机灵版」`voc_u3nxkd5578wc`。在同页保存 Breeze API Key，或在本机 `.env` 配置 `BREEZE_API_KEY`。界面保存的密钥使用 Windows 账户加密。试听和启用自动朗读会把要念的文字发给 Breeze Blue，合成用量由对应账户承担。 [Breeze Blue 音色页](https://breezeblue.ai/zh/voice-library/dafeiyu-clever-girl-voice-vu3nxkd5578wc)
 
 文本仍显示在气泡和对话中。正在识别一句话时，主动朗读会让位给收音。播放实际音频时暂时暂停识别并丢弃回声。语音问答使用专属会话，播放结束后仍有效的监听会继续。网络、密钥、额度和输出设备问题可在声音设置中查看。
 
@@ -56,9 +57,9 @@ Vosk 中文识别在本地内存处理，只有最终识别文字经本机受控
 
 ## 构建与验收
 
-Windows 源码依赖用 `python -m pip install -c requirements.lock -e ".[app,desktop,voice]"` 安装。项目根运行 `python tools/prepare_voice_model.py`和 `python -m tools.prepare_sensevoice`，准备并校验两套随包模型。Vosk 处理临时转写，SenseVoice 处理最终稿。
+Windows 源码依赖用 `python -m pip install -c requirements.lock -e ".[app,desktop,voice]"` 安装。在项目根运行 `python tools/prepare_voice_model.py`、`python -m tools.prepare_sensevoice` 和 `python -m tools.prepare_local_speech`，准备并校验随包模型。Vosk 处理临时转写，SenseVoice 处理最终稿，Kokoro 处理本地朗读。
 
-模型上游为 Apache-2.0。`tools/voice-sources.json` 固定 SHA-256，下载保留 HTTPS/TLS 并限制大小、路径，拒绝覆盖已有模型。归档 SHA-256：`3af8b0e7e0f835ae9d414ce5df580237a3cfb08d586c9fbbb0f7ff29ad5b14ba`，官方目录发布大小 43,898,754 字节及 MD5 曾独立比对；这些校验不是上游数字签名。可用 `--archive` 使用已有可信归档，不可用假模型绕过构建。
+Vosk 普通话模型和 Kokoro 模型采用 Apache-2.0。`tools/voice-sources.json` 固定归档和组件的 SHA-256，下载保留 HTTPS/TLS 并限制大小、路径。Vosk 归档另与官方发布大小 43,898,754 字节及 MD5 比对。可用 `--archive` 使用已有可信归档。 [完整许可来源](THIRD_PARTY_NOTICES.md)
 
 录音回放对比用 `python -m tools.benchmark_voice manifest.jsonl --vosk-model PATH --sensevoice-model MODEL.onnx --sensevoice-tokens tokens.txt --output report.json`。评测环境使用 `vosk==0.3.45`、`sherpa-onnx==2.0.3`。JSONL 每行提供 `wav`、`text`，可附 `speech_end_ms`（人工标注）和 `terms`（指令须命中的词）。报告汉字编辑距离、空转写率、命中率、实际解码时间和模拟回放的说完到最终稿延迟。未标注结束点用 VAD 估计。评测模型和录音独立存放，不随安装包分发。
 

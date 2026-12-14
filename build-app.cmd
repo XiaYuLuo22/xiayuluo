@@ -21,7 +21,7 @@ if errorlevel 1 (
   popd
   exit /b 1
 )
-".venv\Scripts\python.exe" -m tools.prepare_character_voice
+".venv\Scripts\python.exe" -m tools.prepare_local_speech
 if errorlevel 1 (
   popd
   exit /b 1

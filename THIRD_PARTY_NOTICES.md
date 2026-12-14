@@ -64,6 +64,8 @@ OpenCV wheel可包含FFmpeg等额外组件，不能只保留MIT/Apache简称：�
 
 Windows 最终转写采用 FunAudioLLM 的 [SenseVoiceSmall](https://github.com/FunAudioLLM/SenseVoice) 与 [k2-fsa sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) 的 2024-07-17 INT8 转换。模型名称、来源、作者及 FunASR 模型协议随安装包保存。固定归档、权重和词表的 SHA-256 见 `tools/voice-sources.json`。 [模型协议](tools/sensevoice-model-license.txt)
 
+Windows 本地朗读使用 hexgrad 的 Kokoro-82M v1.1-zh 模型及 k2-fsa sherpa-onnx INT8 转换，选用预置音色 `zf_028`。模型及归档应用 Apache-2.0 许可。构建固定归档与实际随包文件的 SHA-256，在 `_internal/assistant/local-voice-model` 保留上游 `LICENSE` 和 `README.md`。 [Kokoro 模型](https://huggingface.co/hexgrad/Kokoro-82M-v1.1-zh) · [sherpa-onnx 转换](https://github.com/k2-fsa/sherpa-onnx/releases/tag/tts-models)
+
 Windows 可选 [python-sounddevice](https://github.com/spatialaudio/python-sounddevice) 0.5.6（MIT，调用 PortAudio）用于麦克风输入。打包脚本从已安装依赖中收集许可。独立 JVM 状态机测试使用 Kotlin 2.2.10（Apache-2.0）与 JUnit 4.13.2（EPL-1.0），不把测试依赖打进 APK。
 
 Windows 使用 pywin32 311（PSF）读取标准窗口按钮及调用系统 Shell 显示桌面。 [pywin32](https://github.com/mhammond/pywin32)

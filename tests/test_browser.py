@@ -1176,6 +1176,7 @@ def test_desktop_chat_uses_text_until_the_breeze_voice_is_configured(browser_app
     app.state.presentation = 'desktop'
     app.state.native_window_open = True
     app.state.breeze_speech.platform = 'win32'
+    app.state.breeze_speech.local_voice = SimpleNamespace(available=True)
     monkeypatch.setitem(sys.modules, 'win32crypt', SimpleNamespace(CryptProtectData=lambda *_: b'fixture-encrypted-key'))
     with browser_room(browser_app) as page:
         calls = []
@@ -1183,6 +1184,11 @@ def test_desktop_chat_uses_text_until_the_breeze_voice_is_configured(browser_app
         page.locator('[data-view="settings"]').click()
         playwright_api.expect(page.locator('#voice-start')).to_be_visible()
         playwright_api.expect(page.locator('#breeze-speech-card')).to_be_visible()
+        playwright_api.expect(page.locator('#speech-voice-source')).to_have_value('local')
+        playwright_api.expect(page.locator('#breeze-preview')).to_be_enabled()
+        playwright_api.expect(page.locator('#breeze-key-form')).to_be_hidden()
+        page.locator('#speech-voice-source').select_option('breeze')
+        playwright_api.expect(page.locator('#breeze-key-status')).to_be_visible()
         playwright_api.expect(page.locator('#breeze-key-status')).to_contain_text('BREEZE_API_KEY')
         playwright_api.expect(page.locator('#breeze-preview')).to_be_disabled()
         playwright_api.expect(page.locator('#breeze-volume-mixer')).to_be_visible()
