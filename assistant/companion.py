@@ -87,11 +87,12 @@ class Companion:
     QUIET_INTERVAL = 300
 
     def __init__(self, settings, preferences, codex, *, memory, ready, can_begin, clock=time.monotonic,
-                 engine_factory=CompanionCodex):
+                 engine_factory=CompanionCodex, publish=None):
         self.settings, self.preferences, self.codex = settings, preferences, codex
         self.memory = memory
         self.ready, self.can_begin, self.clock = ready, can_begin, clock
         self.engine_factory = engine_factory
+        self.publish = publish
         self.task = None
         self.next_at = None
         self.topic = None
@@ -166,6 +167,8 @@ class Companion:
             self.topic = topic
             self.sequence += 1
             self.last = {'id': self.sequence, 'at': self.clock(), 'message': message, 'motion': plan.motion}
+            if message and self.publish is not None:
+                self.publish(message)
         except sqlite3.Error:
             delay = 180
             self.failure = '暂时无法读写陪伴记录，稍后会再试。'

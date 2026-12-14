@@ -69,6 +69,80 @@ async function connectCodex(refresh = false) {
 $('#connect-codex').addEventListener('click', guarded(() => connectCodex(true)));
 
 const nativeControlOwner = () => localTrainingOwner() && state.status?.runtime?.presentation === 'desktop';
+
+let breezeInfo, breezeRequest, breezeChanging = false, breezeRevision = 0;
+function renderBreezeSpeech(info) {
+  breezeInfo = info;
+  $('#breeze-speech-card').hidden = !info.available;
+  $('#breeze-enabled').checked = info.enabled;
+  $('#breeze-enabled').disabled = breezeChanging || (!info.key_ready && !info.enabled);
+  $('#breeze-preview').disabled = breezeChanging || !info.key_ready || info.busy;
+  $('#breeze-output-test').disabled = breezeChanging || info.busy;
+  $('#breeze-stop').disabled = breezeChanging || !info.busy;
+  $('#chat-breeze-stop').hidden = $('#room-breeze-stop').hidden = !info.busy;
+  $('#breeze-key-status').textContent = info.key_ready ? '已读取本机 Breeze API Key。'
+    : '从 Breeze Blue 控制台取得 API Key，在夏鱼洛菜单「打开配置目录」的 .env 填写 BREEZE_API_KEY，再重启。';
+  $('#breeze-status').textContent = info.message || (info.enabled ? '朗读已开启。' : '可以先试听，再开启朗读。');
+}
+async function refreshBreezeSpeech() {
+  if (!nativeControlOwner() || breezeChanging) return;
+  if (breezeRequest) return breezeRequest;
+  const revision = breezeRevision;
+  breezeRequest = json('/api/breeze-speech').then(info => {
+    if (revision === breezeRevision) renderBreezeSpeech(info);
+  }).catch(error => {
+    if (revision === breezeRevision) $('#breeze-status').textContent = error.message;
+  }).finally(() => { breezeRequest = null; });
+  return breezeRequest;
+}
+async function refreshBreezeOutputs() {
+  if (!nativeControlOwner() || !breezeInfo?.available) return;
+  const select = $('#breeze-device');
+  const info = await json('/api/breeze-speech/outputs');
+  const standard = info.items.find(device => device.default);
+  select.replaceChildren(new Option(standard ? `Windows 默认 · ${standard.name}` : 'Windows 默认', ''));
+  for (const device of info.items) {
+    const option = new Option(`${device.name} · ${device.host}`, device.id);
+    option.disabled = !device.selectable;
+    select.add(option);
+  }
+  if (info.selected && !info.items.some(device => device.id === info.selected)) {
+    select.add(new Option('先前选择的设备已断开', info.selected));
+  }
+  select.value = info.selected || '';
+  select.disabled = false;
+}
+async function changeBreezeSpeech(suffix, payload) {
+  if (breezeChanging) return;
+  breezeChanging = true;
+  breezeRevision += 1;
+  try {
+    renderBreezeSpeech(await post(`/api/breeze-speech${suffix}`, payload));
+  } finally {
+    breezeChanging = false;
+    if (breezeInfo) renderBreezeSpeech(breezeInfo);
+  }
+}
+$('#breeze-enabled').addEventListener('change', guarded(async (event) => {
+  const enabled = event.target.checked;
+  if (enabled && !confirm('开启后会将问候、陪伴和回复的朗读文字发送给 Breeze Blue，使用你的 Breeze 账户额度。现在开启？')) {
+    event.target.checked = false;
+    return;
+  }
+  await changeBreezeSpeech('', { enabled, confirm: enabled });
+}));
+$('#breeze-preview').addEventListener('click', guarded(() => changeBreezeSpeech('/preview', { confirm: true })));
+$('#breeze-output-test').addEventListener('click', guarded(() => changeBreezeSpeech('/output-test')));
+$('#breeze-refresh-outputs').addEventListener('click', guarded(refreshBreezeOutputs));
+$('#breeze-device').addEventListener('change', guarded(async (event) => {
+  await changeBreezeSpeech('/output', { device: event.target.value || null });
+  await refreshBreezeOutputs();
+}));
+for (const id of ['#breeze-stop', '#chat-breeze-stop', '#room-breeze-stop']) {
+  $(id).addEventListener('click', guarded(() => changeBreezeSpeech('/stop')));
+}
+setInterval(() => { if (!document.hidden) void refreshBreezeSpeech(); }, 1500);
+
 let mouseLearningBusy = false;
 function renderMouseLearning(info) {
   $('#mouse-learning-enabled').checked = info.enabled;
@@ -302,7 +376,7 @@ let voiceInfo = null;
 function renderRoomVoice(info) {
   voiceInfo = info;
   const indicator = $('#room-voice-status');
-  const labels = { starting: '正在开启语音', thinking: '正在准备文字回复', approval: '语音请求待确认', off: '正在停止监听' };
+  const labels = { starting: '正在开启语音', thinking: '正在准备文字回复', speaking: '播放中，识别已暂停', approval: '语音请求待确认', off: '正在停止监听' };
   const label = !info ? '语音状态未核实' : info.phase === 'error' ? '语音需检查'
     : info.running ? labels[info.phase] || (info.diagnostic ? '麦克风检测中' : info.phase === 'listening' ? '正在监听' : '语音运行中')
     : info.available ? '麦克风未开启' : '本机语音暂不可用';
@@ -828,7 +902,8 @@ $('#companion-enabled').addEventListener('change', guarded(async (event) => {
 }));
 
 async function refreshSettings() {
-  await Promise.all([refreshTrainingProtection(), refreshCloudSync(), refreshLocalControls(), refreshVoiceInputs(), refreshMouseLearning()]);
+  await Promise.all([refreshTrainingProtection(), refreshCloudSync(), refreshLocalControls(), refreshVoiceInputs(), refreshMouseLearning(),
+    refreshBreezeSpeech().then(refreshBreezeOutputs).catch(error => { $('#breeze-status').textContent = error.message; })]);
 }
 
 async function openView(view) {

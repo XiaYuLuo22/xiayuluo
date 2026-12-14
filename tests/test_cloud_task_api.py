@@ -103,4 +103,8 @@ def test_cloud_adapter_strips_service_credentials_without_mutating_regular_codex
     assert environment['PROJECT_TEST_SETTING'] == 'allowed-project-option'
     assert not any(name in environment for name in CloudTaskCodex.PRIVATE_ENVIRONMENT)
     from assistant.tools import Codex
+    local_environment = Codex(Settings()).execution_environment()
+    assert 'BREEZE_API_KEY' not in local_environment
+    assert local_environment['PROJECT_TEST_SETTING'] == 'allowed-project-option'
+    monkeypatch.delenv('BREEZE_API_KEY')
     assert Codex(Settings()).execution_environment() is None

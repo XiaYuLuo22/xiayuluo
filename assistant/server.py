@@ -29,6 +29,7 @@ from .update_startup import StartupBackgroundGate
 from .autonomy import AutonomyController
 from .autonomy_planner import AutonomyPlanner
 from .companion import Companion, PetPreferences, casual_greeting
+from .breeze_speech import BreezeSpeech, PREVIEW
 from .visual_loop import VisualLoop
 from .visual_capture import MSSFrameSource
 from .voice_consent import VoiceConsents
@@ -92,6 +93,18 @@ class VoiceInputRequest(Payload):
     device: str | None = Field(pattern='^[a-f0-9]{24}$')
     sensitivity: Literal['sensitive', 'headset', 'strict'] | None = None
     endpoint_ms: int | None = Field(default=None, strict=True)
+
+
+class BreezeConsent(Payload):
+    confirm: bool = Field(default=False, strict=True)
+
+
+class BreezeSpeechRequest(BreezeConsent):
+    enabled: bool = Field(strict=True)
+
+
+class BreezeOutputRequest(Payload):
+    device: str | None = Field(pattern='^[a-f0-9]{24}$')
 
 
 class VoiceTokenRequest(Payload):
@@ -180,6 +193,7 @@ def create_app(settings=None, *, memory=None, transport=None):
                 app.state.native_startup_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await app.state.native_startup_task
+            await speech.stop()
             await app.state.autonomy.close()
             await app.state.companion.interrupt(clear=True)
             await app.state.visual_loop.close()
@@ -273,6 +287,7 @@ def create_app(settings=None, *, memory=None, transport=None):
                 and app.state.cloud_tasks.current_id is None
                 and not app.state.visual_loop.status()['running']
                 and app.state.autonomy.status()['phase'] != 'thinking'
+                and speech.job is None
                 and not codex.lock.locked()
                 and not (voice and voice.status().get("phase") == "thinking"))
 
@@ -310,6 +325,25 @@ def create_app(settings=None, *, memory=None, transport=None):
 
     registry.register(ShowDesktopTool(mouse, native_desktop_ready))
 
+    def begin_speaker_output(source):
+        if source in ('greeting', 'companion') and (active_sessions or time.monotonic() < app.state.input_active_until):
+            return False
+        voice = app.state.voice
+        return voice is None or voice.begin_playback(source)
+
+    def end_speaker_output():
+        voice = app.state.voice
+        if voice is not None:
+            voice.end_playback()
+
+    speech = app.state.breeze_speech = BreezeSpeech(settings.data_dir, settings.breeze_api_key,
+        ready=native_control_ready, begin_output=begin_speaker_output, end_output=end_speaker_output)
+
+    def speak(text, source, generation=None):
+        if speech.enabled and speech.available and speech.key_ready:
+            with suppress(ValueError):
+                speech.say(text, source=source, generation=generation)
+
     def desktop_pet_status():
         state = {'available': app.state.set_desktop_pet is not None and native_control_ready(),
                  'enabled': app.state.desktop_pet_enabled}
@@ -330,10 +364,11 @@ def create_app(settings=None, *, memory=None, transport=None):
         return observation_eligible() and voice_idle_for_companion()
 
     app.state.companion = Companion(settings, app.state.pet_preferences, dialogue, memory=memory, ready=companion_ready,
-                                    can_begin=companion_eligible)
+                                    can_begin=companion_eligible, publish=lambda line: speak(line, 'companion'))
 
     async def interrupt_companion(*, clear=False):
         await app.state.companion.interrupt(clear=clear)
+        await speech.stop('companion')
 
     def decision_eligible():
         return (native_control_ready() and not active_sessions
@@ -380,6 +415,7 @@ def create_app(settings=None, *, memory=None, transport=None):
         if not app.state.greeting_claimed and not active_sessions:
             app.state.startup_greeting = {'id': 'startup', 'message': casual_greeting(time.localtime().tm_hour)}
             app.state.greeting_phase = 'text'
+            speak(app.state.startup_greeting['message'], 'greeting')
         else:
             app.state.greeting_phase = 'cancelled'
         if app.state.voice is not None:
@@ -452,6 +488,7 @@ def create_app(settings=None, *, memory=None, transport=None):
         active_sessions.add(session_id)
         app.state.greeting_claimed = True
         try:
+            await speech.stop()
             app.state.visual_request_generation += 1
             await app.state.visual_loop.interrupt_and_wait()
             await interrupt_autonomy('本机新指令优先')
@@ -571,6 +608,7 @@ def create_app(settings=None, *, memory=None, transport=None):
         voice_consents.revoke_owner("desktop")
         if app.state.voice:
             app.state.voice.stop()
+        await speech.stop('voice')
         return {"stopped": True}
 
     def voice_owner(request):
@@ -719,7 +757,73 @@ def create_app(settings=None, *, memory=None, transport=None):
     @app.post('/api/speech/output', dependencies=auth)
     async def retired_speech(request: Request):
         local_attention(request)
-        raise HTTPException(410, '桌面朗读已移除，回复以文字显示。')
+        raise HTTPException(410, '旧版桌面朗读接口已停用。')
+
+    def breeze_owner(request: Request):
+        if voice_owner(request) != 'desktop':
+            raise HTTPException(403, '朗读仅在本机 Windows App 设置。')
+
+    def breeze_ready(request: Request):
+        breeze_owner(request)
+        if not speech.available:
+            raise HTTPException(409, '请在本机 Windows App 打开声音设置。')
+
+    @app.get('/api/breeze-speech', dependencies=auth)
+    async def breeze_status(request: Request):
+        breeze_owner(request)
+        return speech.status()
+
+    @app.post('/api/breeze-speech', dependencies=auth)
+    async def breeze_configure(body: BreezeSpeechRequest, request: Request):
+        breeze_ready(request)
+        try:
+            return await speech.configure(body.enabled, confirm=body.confirm)
+        except ValueError as error:
+            raise HTTPException(409, str(error)) from error
+        except OSError as error:
+            raise HTTPException(409, '无法保存本机朗读设置。') from error
+
+    @app.get('/api/breeze-speech/outputs', dependencies=auth)
+    async def breeze_outputs(request: Request):
+        breeze_ready(request)
+        try:
+            return {'items': await asyncio.to_thread(speech.outputs), 'selected': speech.output_id}
+        except ValueError as error:
+            raise HTTPException(409, str(error)) from error
+
+    @app.post('/api/breeze-speech/output', dependencies=auth)
+    async def breeze_output(body: BreezeOutputRequest, request: Request):
+        breeze_ready(request)
+        try:
+            return await speech.select_output(body.device)
+        except ValueError as error:
+            raise HTTPException(409, str(error)) from error
+        except OSError as error:
+            raise HTTPException(409, '无法保存本机播放设备。') from error
+
+    def start_breeze_playback(request, text, source):
+        breeze_ready(request)
+        try:
+            speech.say(text, source=source)
+            return speech.status()
+        except ValueError as error:
+            raise HTTPException(409, str(error)) from error
+
+    @app.post('/api/breeze-speech/preview', dependencies=auth)
+    async def breeze_preview(body: BreezeConsent, request: Request):
+        breeze_owner(request)
+        if not body.confirm:
+            raise HTTPException(409, '请确认将试听短句发送给 Breeze Blue。')
+        return start_breeze_playback(request, PREVIEW, 'preview')
+
+    @app.post('/api/breeze-speech/output-test', dependencies=auth)
+    async def breeze_test_output(request: Request):
+        return start_breeze_playback(request, '', 'tone')
+
+    @app.post('/api/breeze-speech/stop', dependencies=auth)
+    async def breeze_stop(request: Request):
+        breeze_owner(request)
+        return await speech.stop()
 
     def control_owner(request):
         if voice_owner(request).startswith('phone:'):
@@ -1061,6 +1165,7 @@ def create_app(settings=None, *, memory=None, transport=None):
         app.state.updating = True
         app.state.update_phase = 'backing_up'
         try:
+            await speech.stop()
             await app.state.visual_loop.interrupt_and_wait()
             await interrupt_autonomy('更新暂停主动任务')
             await interrupt_proactive()
@@ -1094,6 +1199,7 @@ def create_app(settings=None, *, memory=None, transport=None):
         app.state.updating = True
         app.state.update_phase = 'backing_up'
         try:
+            await speech.stop()
             await app.state.visual_loop.interrupt_and_wait()
             await interrupt_autonomy('更新暂停主动任务')
             await interrupt_proactive()
@@ -1304,6 +1410,7 @@ def create_app(settings=None, *, memory=None, transport=None):
             raise HTTPException(409, str(error)) from error
         session_id = item["session_id"]
         await reserve(session_id)
+        speech_generation = speech.generation
         actions.take(action_id)
 
         async def run():
@@ -1317,6 +1424,8 @@ def create_app(settings=None, *, memory=None, transport=None):
                         yield sse(event)
                 success = True
                 memory.append(session_id, "assistant", f"[工具结果 · {item['title']}] " + ("".join(parts) or "任务已完成。"))
+                if item['tool'] == 'codex_chat' and voice_owner(request) == 'desktop':
+                    speak(''.join(parts), 'chat', speech_generation)
                 yield sse({"type": "done"})
             except CodexFailure as error:
                 yield sse({"type": "error", "code": error.code, "message": str(error)})
@@ -1410,6 +1519,7 @@ def create_app(settings=None, *, memory=None, transport=None):
             initiative_context = [{'kind': item['kind'], 'message': item['message']} for item in recent_notices]
             app.state.visible_session_id = body.session_id
         await reserve(body.session_id)
+        speech_generation = speech.generation
         automatic = automation.automatic
         memory.append(body.session_id, "user", body.message)
         if (owner == 'desktop' and not voice_authorized and body.mode == 'chat'
@@ -1419,6 +1529,7 @@ def create_app(settings=None, *, memory=None, transport=None):
 
         async def run():
             parts = []
+            prose = []
             completed = False
             mouse_snapshot_id = None
             mouse_pending = False
@@ -1568,6 +1679,8 @@ def create_app(settings=None, *, memory=None, transport=None):
                             completed = True
                             memory.append(body.session_id, "assistant", "".join(parts))
                             offer_conversation(body, owner)
+                            if owner == 'desktop':
+                                speak(''.join(parts), 'voice' if voice_authorized else 'chat', speech_generation)
                             yield sse({"type": "done", "memory": memory.stats()})
                             return
                         action = actions.propose("codex_chat", {"prompt": prompt}, body.session_id)
@@ -1594,6 +1707,7 @@ def create_app(settings=None, *, memory=None, transport=None):
                             return
                         if event["type"] == "text":
                             parts.append(event["text"])
+                            prose.append(event["text"])
                         elif event["type"] == "action":
                             if automatic:
                                 async with aclosing(automatic_events(event["action"], request)) as stream:
@@ -1613,6 +1727,8 @@ def create_app(settings=None, *, memory=None, transport=None):
                 completed = True
                 memory.append(body.session_id, "assistant", "".join(parts))
                 offer_conversation(body, owner)
+                if owner == 'desktop' and not body.screenshot_id and prose:
+                    speak(''.join(prose), 'chat', speech_generation)
                 yield sse({"type": "done", "memory": memory.stats()})
             except CodexFailure as error:
                 yield sse({"type": "error", "code": error.code, "message": str(error)})

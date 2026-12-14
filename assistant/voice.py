@@ -97,6 +97,8 @@ class DesktopVoice:
         self.engine = 'vosk'
         self.engine_note = ''
         self.stop_event, self.lock = Event(), Lock()
+        self.playback_active = Event()
+        self.playback_generation = 0
         self.thread = None
         self.session = None
         self.phase, self.message = "off", "语音未开启。"
@@ -120,6 +122,20 @@ class DesktopVoice:
         self._load_input()
         self.autostart = autostart
         self.autostart_attempted = False
+
+    def begin_playback(self, source):
+        with self.lock:
+            if self.thread and self.thread.is_alive() and not self.stop_event.is_set():
+                if self.diagnostic or (self.phase == 'listening' and self.capture.get('utterance_active')):
+                    return False
+                if self.phase == 'thinking' and source != 'voice':
+                    return False
+            self.playback_generation += 1
+            self.playback_active.set()
+            return True
+
+    def end_playback(self):
+        self.playback_active.clear()
 
     def _load_input(self):
         if self.input_path is None or not self.input_path.exists():
@@ -393,6 +409,7 @@ class DesktopVoice:
         self.capture = {'device': device, 'frames': 0, 'level_dbfs': None, 'peak_dbfs': None,
                         'partial': '', 'last_text': '', 'utterance_active': False, 'discontinuities': 0}
         gate = ConversationGate()
+        playback_generation = self.playback_generation
         last_input = time.monotonic()
         listening = ('正在检测本机麦克风；转写仅在此处显示。' if client is None else
                      '可以直接说话，无需唤醒词；说“停止监听”可关闭麦克风。')
@@ -407,6 +424,21 @@ class DesktopVoice:
 
         self.phase, self.message = 'starting', waiting_input
         while not self.stop_event.is_set():
+            if self.playback_active.is_set():
+                reset_audio()
+                self.phase, self.message = 'speaking', '正在播放声音，本机识别暂时暂停。'
+                while self.playback_active.is_set() and not self.stop_event.wait(.03):
+                    pass
+                reset_audio()
+                playback_generation = self.playback_generation
+                last_input = time.monotonic()
+                if not self.stop_event.is_set():
+                    self.phase, self.message = ('listening', listening) if 'first_audio_ms' in self.startup_timing else (
+                        'starting', waiting_input)
+                continue
+            if playback_generation != self.playback_generation:
+                reset_audio()
+                playback_generation = self.playback_generation
             result = self._sensevoice_result
             if result is not None and not final_applied and not phrase.duration:
                 decoder, loaded_at = result
@@ -430,7 +462,7 @@ class DesktopVoice:
                 continue
             last_input = time.monotonic()
             for frame in pcm.feed(audio):
-                if self.stop_event.is_set() or overflow.is_set():
+                if self.stop_event.is_set() or overflow.is_set() or playback_generation != self.playback_generation:
                     break
                 if 'first_audio_ms' not in self.startup_timing:
                     self.startup_timing['first_audio_ms'] = round((time.monotonic() - started) * 1000)
@@ -449,7 +481,8 @@ class DesktopVoice:
                 self.capture['last_text'] = transcript
                 self.capture['final_engine'] = getattr(phrase, 'last_engine', 'vosk')
                 self.message = listening if transcript else '检测到声音，本句没有可用转写。'
-                if client is None or self.stop_event.is_set() or overflow.is_set():
+                if (client is None or self.stop_event.is_set() or overflow.is_set()
+                        or playback_generation != self.playback_generation):
                     continue
                 action, prompt = gate.feed(transcript)
                 if action == 'ignore':
@@ -510,7 +543,7 @@ class DesktopVoice:
             overflow = Event()
 
             def receive(data, frames, timing, status):
-                if self.stop_event.is_set():
+                if self.stop_event.is_set() or self.playback_active.is_set():
                     return
                 if status:
                     overflow.set()

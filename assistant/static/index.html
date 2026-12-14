@@ -107,6 +107,7 @@
             </dl>
             <div class="room-stop-actions">
               <button id="room-stop-reply" class="room-text-button" type="button" hidden>停止回复</button>
+              <button id="room-breeze-stop" class="room-text-button" type="button" hidden>停止朗读</button>
               <button id="room-stop-proactive" class="room-text-button" type="button" hidden>关闭建议</button>
               <button id="room-stop-local" class="room-text-button" type="button" hidden>停止本地任务</button>
             </div>
@@ -149,7 +150,7 @@
           <form id="chat-form" class="composer">
             <label class="sr-only" for="prompt">输入消息</label>
             <textarea id="prompt" rows="2" maxlength="12000" placeholder="和夏鱼洛聊聊，或交给我一件事…"></textarea>
-            <div class="composer-toolbar"><div class="composer-tools"><button type="button" id="mode-toggle" class="mode-pill">◌ 日常对话 <span>⌄</span></button><button type="button" id="mouse-control" class="mouse-control" aria-pressed="false" aria-describedby="mouse-control-note" disabled>鼠标控制：关</button><button type="button" id="proactive-control" class="mouse-control proactive-control" aria-pressed="false" aria-describedby="proactive-note" disabled>主动建议：关</button><button type="button" id="local-controls-stop" class="text-button danger" title="停止主动决策和本地视觉影子观察，不停止普通聊天" hidden>停止本地任务</button></div><div class="send-tools"><small>Enter 发送 · Shift Enter 换行</small><button type="submit" id="send" class="send-button" aria-label="发送消息">↑</button><button type="button" id="stop" class="stop-button" hidden>■ 停止</button></div></div>
+            <div class="composer-toolbar"><div class="composer-tools"><button type="button" id="mode-toggle" class="mode-pill">◌ 日常对话 <span>⌄</span></button><button type="button" id="mouse-control" class="mouse-control" aria-pressed="false" aria-describedby="mouse-control-note" disabled>鼠标控制：关</button><button type="button" id="proactive-control" class="mouse-control proactive-control" aria-pressed="false" aria-describedby="proactive-note" disabled>主动建议：关</button><button type="button" id="local-controls-stop" class="text-button danger" title="停止主动决策和本地视觉影子观察，不停止普通聊天" hidden>停止本地任务</button></div><div class="send-tools"><small>Enter 发送 · Shift Enter 换行</small><button type="submit" id="send" class="send-button" aria-label="发送消息">↑</button><button type="button" id="stop" class="stop-button" hidden>■ 停止</button><button type="button" id="chat-breeze-stop" class="text-button" hidden>停止朗读</button></div></div>
           </form>
           <div id="mouse-control-note" class="mouse-control-note" role="status" aria-live="polite">正在读取本机鼠标控制状态…</div>
           <div id="proactive-note" class="mouse-control-note" role="status" aria-live="polite">正在读取主动建议状态；未授权前不会为此功能读屏。</div>
@@ -236,6 +237,21 @@
           </details>
         </div>
         <div class="settings-card preference-card"><div><h2>主动聊天与活动感知</h2><p id="proactive-status" role="status" aria-live="polite">正在读取主动建议状态…</p><details id="proactive-details" class="settings-details"><summary>观察范围、活动摘要与隐私</summary><p>每次启动默认关闭，与鼠标控制完全独立。开启后检查主屏幕当前前台窗口的可见区域，有新变化且适合插话时才自然说一句、提问或建议，不按固定时间轮流说话。需要分析时缩图发送给所选 Codex 或视觉 API，可能消耗服务额度；用户输入和停止优先。不是持续录像，也不能理解锁屏、安全界面或所有活动，不会自动点击或执行工具。</p><p>活动摘要可为本机对话提供不可信背景，不作为任务或操作授权，不自动写入四级记忆或云同步。常见隐私/密码窗口会尽力跳过，但无法识别所有敏感内容；处理私人信息前请关闭，关闭清除短期上下文。原始截图不保存为历史或训练数据。</p><button type="button" id="refresh-activity-context" class="secondary-button">查看短期活动摘要</button><p id="activity-context" role="status" aria-live="polite">尚未读取；没有活动摘要不代表已经理解当前屏幕。</p></details></div><label class="switch"><input id="proactive-setting" type="checkbox" role="switch" aria-label="主动建议" disabled><span aria-hidden="true"></span></label></div>
+        <div id="breeze-speech-card" class="settings-card" hidden>
+          <h2>夏鱼洛的声音 · 大肥鱼·机灵版</h2>
+          <p>使用 Breeze Blue 在线合成。开启朗读或试听后，会把要念的文字发给 Breeze Blue，用量计入你的 Breeze 账户。</p>
+          <p id="breeze-key-status"></p>
+          <p id="breeze-status" role="status" aria-live="polite"></p>
+          <label><input id="breeze-enabled" type="checkbox" disabled> 朗读问候、陪伴和回复</label>
+          <div class="control-actions">
+            <label for="breeze-device">播放设备</label>
+            <select id="breeze-device" disabled><option value="">Windows 默认</option></select>
+            <button id="breeze-refresh-outputs" class="secondary-button" type="button">刷新设备</button>
+            <button id="breeze-output-test" class="secondary-button" type="button">播放测试音</button>
+            <button id="breeze-preview" class="secondary-button" type="button" disabled>试听机灵版</button>
+            <button id="breeze-stop" class="secondary-button" type="button" disabled>停止朗读</button>
+          </div>
+        </div>
         <div class="settings-card"><h2>语音对话 · 夏鱼洛</h2><p id="voice-status" role="status" aria-live="polite">正在读取语音状态…</p><p id="voice-engine" hidden></p><p id="voice-startup-status" hidden></p><p id="voice-reply-status"></p><button id="voice-start" class="primary-button">开启语音对话</button> <button id="voice-stop" class="secondary-button">停止监听</button> <button id="voice-session" class="secondary-button" hidden>查看语音对话</button>
           <div id="voice-input-controls" hidden>
             <div class="control-actions">

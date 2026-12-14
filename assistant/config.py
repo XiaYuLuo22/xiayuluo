@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import os
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -23,6 +23,7 @@ class Settings:
     training_dir: str = ''
     cloud_sync_url: str = ''
     cloud_sync_device_token: str = ''
+    breeze_api_key: str = field(default='', repr=False)
 
     def chat_source(self, preference=None):
         selection = self.chat_provider if preference in (None, 'auto') else preference
@@ -36,7 +37,7 @@ class Settings:
         values = {} if disabled else DotEnv(path, encoding='utf-8', override=False).dict()
         for name, value in values.items():
             # Older installations may still have these values in their .env.
-            if value is not None and name not in {'AZURE_SPEECH_KEY', 'AZURE_SPEECH_REGION'}:
+            if value is not None and name not in {'AZURE_SPEECH_KEY', 'AZURE_SPEECH_REGION', 'BREEZE_API_KEY'}:
                 os.environ.setdefault(name, value)
         settings = cls(
             api_key=os.getenv("ASSISTANT_MODEL_KEY") or os.getenv("OPENAI_API_KEY", ""),
@@ -55,6 +56,7 @@ class Settings:
             training_dir=os.getenv('ASSISTANT_TRAINING_DIR', '').strip(),
             cloud_sync_url=os.getenv('CLOUD_SYNC_URL', '').strip(),
             cloud_sync_device_token=os.getenv('CLOUD_SYNC_DEVICE_TOKEN', '').strip(),
+            breeze_api_key=os.getenv('BREEZE_API_KEY', values.get('BREEZE_API_KEY') or '').strip(),
         )
         url = urlsplit(settings.api_base)
         if url.scheme not in {"http", "https"} or not url.hostname or url.username:

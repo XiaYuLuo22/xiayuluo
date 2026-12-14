@@ -89,3 +89,7 @@ Windows 输入转换使用 [Python-SoXR 1.2.0](https://github.com/dofuuz/python-
 | [TypeScript](https://github.com/microsoft/TypeScript) | 7.0.2 | 类型检查，Apache-2.0 |
 
 手机安装包分发时需要随产物保留上述依赖及间接依赖所要求的许可证，不得以此简表替代原始许可。私人 Android 构建脚本收集实际安装的 npm 许可证与 JAR/AAR 中的许可、NOTICE，并保留 Maven POM 的许可来源记录到 APK 的 `assets/licenses/`；工具链本身不打包进 APK。当前 Expo 开发工具链有未解决的 npm audit 告警，验收边界和风险记录在 MOBILE.md；未盲目降级或绕过完整性校验。
+
+## Breeze Blue 桌面朗读
+
+Windows 可选的「大肥鱼·机灵版」使用 Breeze Blue HTTPS 语音合成服务及用户自己的 API Key，用量由该账户承担。固定接口和 PCM 格式参考 TEN Framework 的公开 Breeze TTS 扩展。 [Breeze Blue 音色](https://breezeblue.ai/zh/voice-library/dafeiyu-clever-girl-voice-vu3nxkd5578wc) · [TEN Framework Breeze TTS](https://github.com/TEN-framework/ten-framework/tree/86b161cec662f72c06c8387172899c2dc131b5a7/ai_agents/agents/ten_packages/extension/breeze_tts_python)

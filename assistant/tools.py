@@ -356,7 +356,9 @@ class Codex:
             "--cd", str(workspace), "-"]
 
     def execution_environment(self):
-        return None  # Preserve the existing programming workflow's environment.
+        if 'BREEZE_API_KEY' not in os.environ:
+            return None
+        return {name: value for name, value in os.environ.items() if name != 'BREEZE_API_KEY'}
 
     async def events(self, prompt):
         if self.lock.locked():
@@ -540,7 +542,7 @@ class CodexChat(Codex):
 
     def execution_environment(self):
         environment = dict(os.environ)
-        for key in ("OPENAI_API_KEY", "ASSISTANT_MODEL_KEY", "AZURE_OPENAI_API_KEY", "CODEX_API_KEY",
+        for key in ("OPENAI_API_KEY", "ASSISTANT_MODEL_KEY", "AZURE_OPENAI_API_KEY", "CODEX_API_KEY", "BREEZE_API_KEY",
                     "OPENAI_BASE_URL", "OPENAI_MODEL", "OPENAI_ORG_ID", "OPENAI_PROJECT_ID"):
             environment.pop(key, None)
         return environment

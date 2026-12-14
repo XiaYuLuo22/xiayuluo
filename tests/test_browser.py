@@ -1170,15 +1170,19 @@ def test_download_update_button_checks_then_installs_inside_app(page, available,
         assert installed == [{'confirm': True}]
 
 
-def test_desktop_chat_is_text_only_and_hides_playback_controls(browser_app):
+def test_desktop_chat_uses_text_until_the_breeze_voice_is_configured(browser_app):
     _, app = browser_app
     app.state.presentation = 'desktop'
     app.state.native_window_open = True
+    app.state.breeze_speech.platform = 'win32'
     with browser_room(browser_app) as page:
         calls = []
         page.on('request', lambda request: calls.append(request.url) if '/api/speech' in request.url else None)
         page.locator('[data-view="settings"]').click()
         playwright_api.expect(page.locator('#voice-start')).to_be_visible()
+        playwright_api.expect(page.locator('#breeze-speech-card')).to_be_visible()
+        playwright_api.expect(page.locator('#breeze-key-status')).to_contain_text('BREEZE_API_KEY')
+        playwright_api.expect(page.locator('#breeze-preview')).to_be_disabled()
         assert page.locator('#speech-personalization, #reply-speech-setting').count() == 0
         page.locator('[data-view="chat"]').click()
         assert page.locator('#reply-speech, #stop-speaking').count() == 0

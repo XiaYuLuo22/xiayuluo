@@ -271,7 +271,7 @@ def verify_text_greeting(client):
     raise RuntimeError('The installed app never published its automatic text greeting.')
 
 
-def verify_text_only(client):
+def verify_selected_voice(client):
     speech = client.get('/api/speech').raise_for_status().json()
     if speech['available'] or speech['enabled'] or speech['speaking'] or speech['voices']:
         raise RuntimeError('The installed app started desktop playback with an old voice preference.')
@@ -282,7 +282,38 @@ def verify_text_only(client):
     voice = client.get('/api/voice').raise_for_status().json()
     if not voice['available'] or voice['endpoint_ms'] != 1800 or voice['running']:
         raise RuntimeError(f'The installed app did not report its available microphone service: {voice}.')
-    return {'desktop_playback': 'removed', 'voice_input_available': True, 'endpoint_ms': voice['endpoint_ms']}
+    path = '/api/breeze-speech'
+    selected = client.get(path).raise_for_status().json()
+    if (not selected['available'] or selected['voice_id'] != 'voc_u3nxkd5578wc'
+            or selected['enabled'] or selected['key_ready']):
+        raise RuntimeError('The installed app did not expose the selected, opt-in Breeze Blue voice.')
+    preview = client.post(path + '/preview', json={'confirm': True})
+    if preview.status_code != 409 or 'BREEZE_API_KEY' not in preview.json()['detail']:
+        raise RuntimeError('The installed app attempted synthesis without a Breeze Blue key.')
+    outputs = client.get(path + '/outputs').raise_for_status().json()['items']
+    result = {'voice_id': selected['voice_id'], 'key_required': True, 'output_devices': len(outputs),
+              'tone': 'no output endpoint on runner'}
+    if outputs:
+        target = next((device for device in outputs if device['default']), None)
+        if target is None:
+            target = next((device for device in outputs if device['selectable']), None)
+            if target is not None:
+                client.post(path + '/output', json={'device': target['id']}).raise_for_status()
+        if target is not None:
+            client.post(path + '/output-test').raise_for_status()
+            deadline = time.monotonic() + 8
+            while time.monotonic() < deadline:
+                status = client.get(path).raise_for_status().json()
+                if not status['busy']:
+                    output = status['output']
+                    if not output or output['frames'] <= 0 or output['device'] != target['name']:
+                        raise RuntimeError(f'The local test tone did not reach the selected device: {status}.')
+                    result.update(tone='passed', output=output)
+                    break
+                time.sleep(.1)
+            else:
+                raise RuntimeError('The local test tone did not finish.')
+    return {'breeze_speech': result, 'voice_input_available': True, 'endpoint_ms': voice['endpoint_ms']}
 
 
 def verify(executable, version, evidence=None):
@@ -328,7 +359,7 @@ def verify(executable, version, evidence=None):
                     raise RuntimeError('Windows launch did not enter the native desktop pet.')
                 startup_greeting = verify_text_greeting(client)
                 wait_for_companion(client, FIRST_LINE)
-                voice = verify_text_only(client)
+                voice = verify_selected_voice(client)
                 learning = verify_mouse_learning(client)
                 change_mode(client, user32, handle, enabled=False)
                 original = window_status(user32, handle)
