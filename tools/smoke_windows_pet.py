@@ -230,7 +230,8 @@ def wait_for_desktop(client, user32, process, version):
 
 
 def wait_for_companion(client, expected):
-    deadline = time.monotonic() + 40
+    # The first turn waits for 18 seconds of idle time and allows 35 seconds for Codex.
+    deadline = time.monotonic() + 65
     while time.monotonic() < deadline:
         status = client.get('/api/window/companion').raise_for_status().json()
         if status['failure']:
@@ -240,7 +241,7 @@ def wait_for_companion(client, expected):
                 raise RuntimeError(f'The installed companion did not produce the expected line: {status["last"]}')
             return
         time.sleep(.2)
-    raise RuntimeError('The installed companion did not publish its expected line.')
+    raise RuntimeError(f'The installed companion did not publish its expected line: {status}.')
 
 
 def verify_mouse_learning(client):
@@ -403,16 +404,16 @@ def verify(executable, version, evidence=None):
             process = subprocess.Popen(command, **options)
             with httpx.Client(base_url=f'http://127.0.0.1:{port}', trust_env=False, timeout=5) as client:
                 wait_for_desktop(client, user32, process, version)
+                voice = client.get('/api/breeze-speech').raise_for_status().json()
+                if not voice['key_ready'] or voice['enabled']:
+                    raise RuntimeError('The encrypted Breeze credential or playback opt-in did not survive restart.')
+                report['breeze_speech']['encrypted_key_reload'] = 'passed'
                 report['startup_after_restart'] = verify_text_greeting(client)
                 wait_for_companion(client, FOLLOW_UP)
                 learning_status = client.get('/api/mouse-learning').raise_for_status().json()
                 if learning_status['enabled'] or learning_status['active']:
                     raise RuntimeError('Pausing mouse learning did not persist across a restart.')
                 report['mouse_learning']['pause_persists'] = True
-                voice = client.get('/api/breeze-speech').raise_for_status().json()
-                if not voice['key_ready'] or voice['enabled']:
-                    raise RuntimeError('The encrypted Breeze credential or playback opt-in did not survive restart.')
-                report['breeze_speech']['encrypted_key_reload'] = 'passed'
             report['companion_memory_after_restart'] = 'passed'
             return report
         except Exception as error:
