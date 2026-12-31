@@ -107,9 +107,11 @@ def verify_visual(directory):
     import tkinter as tk
     from win32com.client import Dispatch
 
+    shell = Dispatch('Shell.Application')
     app = fixture(directory)
     ready, reason = app.state.desktop.available()
     if not ready:
+        app.state.memory.close()
         raise RuntimeError(reason)
     window = tk.Tk()
     window.title('Xiayuluo Windows command test')
@@ -118,7 +120,6 @@ def verify_visual(directory):
     target = tk.Canvas(window, width=318, height=92, bg='#245c85', highlightthickness=0)
     target.pack(expand=True)
     target.create_text(159, 46, text='显示桌面', fill='white', font=('Microsoft YaHei UI', 20))
-    shell = Dispatch('Shell.Application')
     clicks, errors, plans = [], [], []
 
     def show_desktop(event):
@@ -178,7 +179,14 @@ if __name__ == '__main__':
     with TemporaryDirectory(prefix='xiayuluo-win-command-') as temporary:
         directory = Path(temporary)
         evidence = verify_native(directory / 'native')
-        evidence.update(verify_visual(directory / 'visual'))
+        # desktop_show may have first imported pythoncom on its worker thread.
+        # The Tk fixture separately uses Shell.Application on the main thread.
+        import pythoncom
+        pythoncom.CoInitialize()
+        try:
+            evidence.update(verify_visual(directory / 'visual'))
+        finally:
+            pythoncom.CoUninitialize()
         app = fixture(directory / 'tasks')
         try:
             evidence['tasks'] = trials(app)
