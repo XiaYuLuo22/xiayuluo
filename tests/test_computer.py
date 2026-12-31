@@ -195,3 +195,42 @@ def test_notepad_retries_read_only_not_input_and_fails_closed_on_focus_change():
     with pytest.raises(Paused, match='焦点'):
         session.editor_matches(102, '')
     assert typed == ['夏鱼洛']
+
+
+@pytest.mark.parametrize('interrupt', [None, 2])
+def test_shortcut_holds_alt_and_releases_tab_before_alt_on_takeover(interrupt):
+    watch = Takeover.__new__(Takeover)
+    watch.check = lambda: None
+    events = []
+    watch.send = lambda event: events.append((event.payload.key.vk, event.payload.key.flags))
+
+    def wait(seconds):
+        if len(events) == interrupt:
+            raise Paused('接管')
+
+    watch.wait = wait
+    if interrupt:
+        with pytest.raises(Paused):
+            watch.chord(18, 9)
+    else:
+        watch.chord(18, 9)
+    assert events == [(18, 0), (9, 0), (9, 2), (18, 2)]
+
+
+def test_shortcut_cannot_count_switcher_overlay_as_success():
+    session = WindowsSession.__new__(WindowsSession)
+    fronts = iter([1, 1, 99, 2, 1, 2, 2])
+    session.gui = SimpleNamespace(GetForegroundWindow=lambda: next(fronts),
+                                  IsWindowVisible=lambda h: True, IsIconic=lambda h: False)
+    session.windows = lambda kind: [2]
+    session.watch = SimpleNamespace(wait=lambda t: None, chord=lambda *args: None)
+    results = []
+
+    def observe(switched):
+        for _ in range(3):
+            results.append(switched())
+        return results[-1]
+
+    session.wait_for = observe
+    assert session.perform(Step('shortcut', 'alt+tab')) is None
+    assert results == [False, False, True]

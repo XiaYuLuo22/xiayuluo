@@ -292,10 +292,23 @@ class WindowsSession:
             return None
         if kind == 'shortcut':
             before = self.foreground
-            self.watch.chord(*{'win+e': (0x5B, 0x45), 'win+i': (0x5B, 0x49), 'alt+tab': (0x12, 9)}[value])
+            self.watch.wait(.35)
+            if not before or self.foreground != before:
+                raise Paused('前台窗口未稳定，未发出快捷键。')
             kind = SHORTCUTS[value]
-            if not self.wait_for(lambda: self.foreground and (self.foreground != before if kind == 'switch'
-                                 else self.foreground in self.windows(kind))):
+            candidates = set(self.windows('switch')) if kind == 'switch' else None
+            if candidates is not None and not candidates:
+                raise ValueError('没有其他可核实的窗口。')
+            self.watch.chord(*{'win+e': (0x5B, 0x45), 'win+i': (0x5B, 0x49), 'alt+tab': (0x12, 9)}[value])
+
+            def switched():
+                hwnd = self.foreground
+                if hwnd not in (candidates if candidates is not None else self.windows(kind)):
+                    return False
+                self.watch.wait(.2)
+                return self.foreground == hwnd and self.gui.IsWindowVisible(hwnd) and not self.gui.IsIconic(hwnd)
+
+            if not self.wait_for(switched):
                 return '未核实快捷键切换结果。'
             return None
         if kind in ('button', 'drag'):

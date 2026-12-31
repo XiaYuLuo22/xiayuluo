@@ -122,10 +122,20 @@ class Takeover:
 
     def chord(self, first, second):
         self.check()
+        # Windows samples the modifier state asynchronously while activating the
+        # switcher. Hold Alt through Tab-up, and release every key on interruption.
+        extended = 1 if first == 0x5B else 0
+        self.send(self.keyboard(first, flags=extended))
         try:
-            self.send(self.keyboard(first), self.keyboard(second))
+            self.wait(.06)
+            self.send(self.keyboard(second))
+            try:
+                self.wait(.085)
+            finally:
+                self.send(self.keyboard(second, flags=2))
+            self.wait(.06)
         finally:
-            self.send(self.keyboard(second, flags=2), self.keyboard(first, flags=2))
+            self.send(self.keyboard(first, flags=extended | 2))
 
     def unicode(self, text, focused):
         for char in text:
