@@ -171,3 +171,27 @@ def test_changed_window_replans_then_stops_without_repeated_clicks():
     assert '停止' in session.visual_loop('定位菜单', locate, [])
     assert len(plans) == 2 and '窗口已变化' in plans[-1]
     assert not desktop.snapshots
+
+
+
+def test_notepad_retries_read_only_not_input_and_fails_closed_on_focus_change():
+    session = WindowsSession.__new__(WindowsSession)
+    session.editor = 12
+    session.edit_handle = lambda: 15
+    session.windows = lambda kind: [12]
+    reads = iter([None, '', None, '夏', '夏鱼洛'])
+    session.read_editor = lambda hwnd: next(reads)
+    typed = []
+    session.watch = SimpleNamespace(unicode=lambda text, focused: typed.append(text) if focused() else None)
+    session.wait_for = lambda observe, timeout: next((value for _ in range(4) if (value := observe())), None)
+    assert session.perform(Step('type', '夏鱼洛')) is None
+    assert typed == ['夏鱼洛']
+    session.read_editor = lambda hwnd: None
+    with pytest.raises(ValueError, match='未能确认记事本为空'):
+        session.perform(Step('type', '拒绝'))
+    session.read_editor = lambda hwnd: '保留内容'
+    with pytest.raises(ValueError, match='不是空白'):
+        session.perform(Step('type', '拒绝'))
+    with pytest.raises(Paused, match='焦点'):
+        session.editor_matches(102, '')
+    assert typed == ['夏鱼洛']

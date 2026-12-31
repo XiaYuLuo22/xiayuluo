@@ -238,11 +238,33 @@ class WindowsSession:
             return info.focus
 
     def read_editor(self, handle):
+        """A timed-out read is unknown, never equivalent to an empty document."""
         buffer = c.create_unicode_buffer(520)
         result = c.c_size_t()
-        if not self.buttons.send(handle, 0x000D, len(buffer), c.addressof(buffer), 3, 250, c.byref(result)):
-            raise ValueError('无法核实记事本编辑框。')
-        return buffer.value.rstrip('\r\n')
+        if self.buttons.send(handle, 0x000D, len(buffer), c.addressof(buffer), 3, 450, c.byref(result)):
+            return buffer.value.rstrip('\r\n')
+        try:
+            api, ptr = automation()
+            field = api.AutomationElement.FromHandle(ptr(handle))
+            if field.Current.IsPassword or not field.Current.HasKeyboardFocus:
+                return None
+            if field.GetCurrentPropertyValue(api.AutomationElement.IsTextPatternAvailableProperty):
+                pattern = field.GetCurrentPattern(api.TextPattern.Pattern)
+                return pattern.DocumentRange.GetText(520).rstrip('\r\n')
+            pattern = field.GetCurrentPattern(api.ValuePattern.Pattern)
+            return pattern.Current.Value.rstrip('\r\n')
+        except Exception:
+            return None  # A freshly launched editor may still be initializing.
+
+    def editor_matches(self, handle, expected):
+        if self.edit_handle() != handle:
+            raise Paused('记事本焦点已改变。')
+        text = self.read_editor(handle)
+        if text is None:
+            return False
+        if not expected and text:
+            raise ValueError('记事本不是空白文档，未输入。')
+        return text == expected and self.edit_handle() == handle
 
     def perform(self, step):
         kind, value = step.kind, step.value
@@ -260,10 +282,12 @@ class WindowsSession:
             return None
         if kind == 'type':
             handle = self.wait_for(self.edit_handle, 2)
-            if not handle or self.editor not in self.windows('notepad') or self.read_editor(handle):
+            if not handle or self.editor not in self.windows('notepad'):
                 raise ValueError('未找到新建的空白记事本，未输入。')
+            if not self.wait_for(lambda: self.editor_matches(handle, ''), 4):
+                raise ValueError('未能确认记事本为空，未输入。')
             self.watch.unicode(value, lambda: self.edit_handle() == handle)
-            if not self.wait_for(lambda: self.edit_handle() == handle and self.read_editor(handle) == value, 2):
+            if not self.wait_for(lambda: self.editor_matches(handle, value), 4):
                 return '已尝试输入，无法核实完整文字。'
             return None
         if kind == 'shortcut':

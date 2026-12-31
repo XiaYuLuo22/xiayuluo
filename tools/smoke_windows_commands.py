@@ -193,7 +193,7 @@ if __name__ == '__main__':
         finally:
             app.state.memory.close()
         print('::notice title=Windows command evidence::' + json.dumps(evidence, ensure_ascii=False), flush=True)
-        required = {'打开文件资源管理器', '打开记事本并输入“夏鱼洛 046”', '切换到文件资源管理器',
+        required = {'打开文件资源管理器', '打开设置并找到显示选项', '打开记事本并输入“夏鱼洛 046”', '切换到文件资源管理器',
                     '打开资源管理器，然后打开记事本，再切换到文件资源管理器', '按下 Alt+Tab',
                     '点击不存在的测试入口046，然后点击不存在的测试按钮046', 'Esc'}
         passed = {row['goal'] for row in evidence['tasks'] if row.get('passed')}
