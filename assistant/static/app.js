@@ -167,9 +167,26 @@ function renderMouseLearning(info) {
   $('#mouse-learning-enabled').checked = info.enabled;
   $('#mouse-learning-enabled').disabled = !info.available || mouseLearningBusy;
   $('#mouse-learning-status').textContent = info.message || (info.active
-    ? `正在本机学习 · ${info.targets} 个按钮 · ${info.samples} 次示范`
+    ? `正在本机学习 · ${info.apps} 个应用 · ${info.targets} 个按钮 · ${info.samples} 次示范 · ${info.routes} 组顺序`
     : info.enabled ? '等待 Windows 鼠标观察启动。' : `已暂停 · 已学习 ${info.targets} 个按钮`);
 }
+$('#mouse-records-show').addEventListener('click', guarded(async () => {
+  const output = $('#mouse-records');
+  if (!output.hidden) { output.hidden = true; return; }
+  const rows = await json('/api/mouse-learning/records');
+  const zones = ['左上','上中','右上','左中','中间','右中','左下','下中','右下'];
+  output.textContent = rows.map(row => {
+    const prior = Object.entries(row.after).map(([id, n]) => id + ' → ' + row.target + ' × ' + n);
+    return ['应用 ' + (row.app || '未知') + ' · ' + row.target + ' · ' + (zones[row.zone] || '旧记录') + ' × ' + row.count, ...prior].join('\n');
+  }).join('\n') || '暂无示范。';
+  output.hidden = false;
+}));
+$('#mouse-records-clear').addEventListener('click', guarded(async () => {
+  if (!confirm('暂停学习并清除本机当前的按钮和顺序记录？不删除历史备份、聊天或其他训练数据。')) return;
+  renderMouseLearning(await json('/api/mouse-learning/records', {method: 'DELETE'}));
+  $('#mouse-records').textContent = '';
+  $('#mouse-records').hidden = true;
+}));
 async function refreshMouseLearning() {
   const card = $('#mouse-learning-card');
   card.hidden = !nativeControlOwner();
@@ -1042,7 +1059,7 @@ function renderMouseControl() {
   // Closing remains available while a reply is streaming or in programming mode.
   button.disabled = state.mouseChanging || (state.mouseKnown && !control.enabled && (!control.available || state.busy || state.mode !== 'chat'));
   const note = !state.mouseKnown ? '鼠标控制状态未核实；不会为新消息授权操作。点击开关可请求关闭，或在设置中刷新状态。'
-    : control.enabled ? '仅明确的鼠标指令才会截图并发送给所选引擎，不是持续录屏。关闭开关会撤销授权并停止本窗口当前请求。'
+    : control.enabled ? '仅明确的鼠标指令可操作电脑。视觉定位会发送主屏截图给所选引擎，不是持续录屏。移动鼠标、按 Esc 或关开关可停止。'
     : !control.available ? `鼠标控制不可用：${control.reason || '本机桌面尚未就绪。'}`
     : state.mode !== 'chat' ? '鼠标控制请在日常对话中开启；编程消息不会携带鼠标授权。'
     : '鼠标控制已关闭。开启后，仅明确的鼠标指令才会截图并发送给所选引擎，不是持续录屏。';
@@ -1078,7 +1095,7 @@ async function toggleMouseControl(fromCommand = false) {
 }
 
 let roomCommand = null;
-const commandToolNames = { desktop_mouse: '鼠标操作', desktop_click: '屏幕点击', desktop_show: '显示桌面', codex_task: 'Codex 编程', codex_chat: 'Codex 问答', remember: '保存记忆' };
+const commandToolNames = { desktop_task: '电脑任务', desktop_mouse: '鼠标操作', desktop_click: '屏幕点击', desktop_show: '显示桌面', codex_task: 'Codex 编程', codex_chat: 'Codex 问答', remember: '保存记忆' };
 function renderCommandControls() {
   const mode = $('#command-mode').value;
   const busy = state.busy || state.sending || state.creatingSession;
@@ -1092,10 +1109,10 @@ function renderCommandControls() {
   $('#command-autonomy').hidden = !nativeControlOwner();
   $('#command-send').disabled = busy || state.mouseChanging || (mouse && !granted);
   $('#command-permission-note').textContent = mouse ? (granted
-    ? '鼠标控制已开启。发送明确指令后读取当前主屏幕，最多执行一次操作。'
+    ? '已授权本机操作。试试「打开记事本并输入你好」。视觉任务会向所选引擎发送主屏截图，移动鼠标或按 Esc 停止。'
     : state.mouseControl.reason || '发送前请开启鼠标控制。')
     : mode === 'codex' ? (automaticMode() ? '发送后交给当前工作区的 Codex 执行。' : '发送后先核对工作区和执行权限。')
-    : '使用设置中的日常对话来源。';
+    : granted ? '鼠标控制已开启，明确的电脑指令可执行。' : '使用设置中的日常对话来源。';
   $('#command-prompt').placeholder = mouse ? '例如：回到桌面' : mode === 'codex' ? '描述当前工作区的编程任务' : '输入你想问的事';
 }
 async function openCommand() {
@@ -1317,7 +1334,8 @@ async function consumeStream(path, body, target, started = performance.now(), co
     outcome = 'completed';
     if (command) {
       command.label = pendingAction ? '待确认' : taskResult?.state === 'skipped' ? '未执行'
-        : taskResult?.state === 'unverified' ? '结果待核实' : '已完成';
+        : taskResult?.state === 'unverified' ? '结果待核实' : taskResult?.state === 'paused' ? '已暂停'
+        : taskResult?.state === 'partial' ? '部分完成' : taskResult?.state === 'failed' ? '未完成' : '已完成';
       command.detail = pendingAction ? '请在会话里核对并确认。' : taskResult?.message || (target.body.textContent || '').trim().slice(0, 160);
       if (!pendingAction) delete command.actionId;
       renderRoomCommand();
@@ -1353,7 +1371,8 @@ async function submitPrompt(input, mode, fromCommand = false) {
   if (mode === 'mouse' && !granted) return toast('请先开启鼠标控制。');
   const request = { message: prompt, mode: mode === 'codex' ? 'codex' : 'chat',
     provider: state.provider === 'auto' ? undefined : state.provider,
-    mouse_control: !reply && granted && (mode === 'mouse' || (!fromCommand && mode === 'chat')),
+    mouse_control: !reply && granted && mode !== 'codex',
+    ...(!reply && granted && mode !== 'codex' ? {mouse_generation: state.mouseControl.generation} : {}),
     ...(mode === 'mouse' ? { mouse_only: true } : {}), ...(reply ? { reply_to_notice: reply.id } : {}) };
   state.sending = true;
   $('#new-chat').disabled = true;
@@ -1382,6 +1401,8 @@ async function submitPrompt(input, mode, fromCommand = false) {
 }
 
 function actionSummary(action) {
+  if (action.tool === 'desktop_task') return action.arguments.goal;
+  if (action.tool === 'desktop_show') return '显示 Windows 桌面，已在桌面则跳过。';
   if (action.tool === 'codex_task') return `项目目录（当前配置）：${state.status.codex.workspace}\n提交工作区：${action.workspace?.name || '未设置'}\n工作区编号：${action.workspace?.id || '未设置'}\n提交沙箱：${action.workspace?.sandbox || state.status.codex.sandbox}\n目录或权限改变后必须重新提交。\n\n任务：${action.arguments.prompt}`;
   if (action.tool === 'desktop_click') return `主屏幕坐标：(${action.arguments.x}, ${action.arguments.y})\n按键：${action.arguments.button === 'right' ? '右键' : '左键'}\n截图 ID：${action.arguments.screenshot_id}`;
   if (action.tool === 'desktop_mouse') {
@@ -1398,7 +1419,7 @@ function addActionCard(holder, action) {
 }
 async function showAction(action, button = null) {
   if (state.busy) return toast('请等待当前请求完成后再确认。');
-  if (automaticMode()) {
+  if (automaticMode() && !['desktop_task', 'desktop_mouse', 'desktop_show'].includes(action.tool)) {
     if (button) { button.disabled = true; button.textContent = '自动执行中'; }
     await loadSession(action.session_id);
     await consumeStream(`/api/actions/${action.id}/approve`, {}, message('assistant'));
@@ -1410,6 +1431,7 @@ async function showAction(action, button = null) {
   $('#action-description').textContent = action.tool === 'codex_task'
     ? '确认后将调用本机 Codex。workspace-write 模式可能修改指定项目；CLI 登录与权限需在本机配置。'
     : action.tool === 'codex_chat' ? '确认后发送以下近期会话及参考记忆给官方 Codex CLI。使用 ChatGPT 登录而非 API 密钥；独立临时目录、只读沙箱，禁用命令、插件及浏览器等入口。仍受会员额度限制，不保证逐字输出。'
+    : action.tool === 'desktop_task' ? '只执行以下本机任务。视觉任务将发送最多 6 张主屏截图给所选引擎。按 Esc 或移动鼠标可停止，已发生的操作无法撤回。'
     : ['desktop_click', 'desktop_mouse'].includes(action.tool) ? '确认后将在实际桌面执行一次鼠标操作；聊天鼠标开关仍须开启。请先核实目标位置和当前屏幕。' : '确认后才会执行插件操作。';
   $('#action-details').textContent = actionSummary(action); $('#action-dialog').showModal();
 }
@@ -1489,7 +1511,7 @@ function renderPlugins() {
     card.append(schema);
     if (!plugin.available) card.append(el('small', '', plugin.reason));
     const footer = el('footer'); footer.append(el('span', '', plugin.available ? `● 已连接 · ${automaticMode() ? '默认同意' : '需确认'}` : '○ 尚未连接'));
-    const mousePlugin = ['desktop_click', 'desktop_mouse'].includes(plugin.name);
+    const mousePlugin = ['desktop_click', 'desktop_mouse', 'desktop_task', 'desktop_show'].includes(plugin.name);
     const button = el('button', 'text-button', mousePlugin ? '回聊天控制鼠标 ↗' : plugin.name === 'codex_task' ? '开始任务 ↗' : plugin.name === 'remember' ? '管理记忆 ↗' : '提出请求 ↗');
     button.addEventListener('click', guarded(async () => {
       if (mousePlugin) { setMode('chat'); await openView('chat'); $('#mouse-control').focus(); return toast('在输入栏开启鼠标控制，再描述要点击、移动或滚动的位置。'); }
@@ -1687,7 +1709,11 @@ $('#command-form').addEventListener('submit', guarded(async (event) => {
   await submitPrompt($('#command-prompt'), $('#command-mode').value, true);
 }));
 $('#mode-toggle').addEventListener('click', () => setMode(state.mode === 'chat' ? 'codex' : 'chat'));
-function stopReply() { state.controller?.abort(); void interruptProactiveNotices(); }
+function stopReply() {
+  if (state.mouseControl.enabled && !state.mouseChanging) void toggleMouseControl().catch(error => toast(error.message));
+  state.controller?.abort();
+  void interruptProactiveNotices();
+}
 $('#stop').addEventListener('click', stopReply);
 $('#room-stop-reply').addEventListener('click', stopReply);
 $('#room-chat').addEventListener('click', guarded(async () => { await openView('chat'); $('#prompt').focus(); }));

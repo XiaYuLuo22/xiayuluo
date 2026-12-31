@@ -8,6 +8,7 @@ from pathlib import Path
 import platform
 import secrets
 import sqlite3
+import sys
 import time
 from typing import Literal
 from urllib.parse import urlsplit, urlunsplit
@@ -42,6 +43,7 @@ from .mobile_gateway import MobileAccess
 from .model import SYSTEM_PROMPT, chat_events
 from .mouse import MouseControl, MousePlanner, MouseTool, ShowDesktopTool
 from .mouse_learning import MouseLearning
+from .computer import ComputerTask, PRIVATE, needs_confirmation, parse_goal
 from .proactive import ProactiveAssistant
 from .tools import CodexChat, CodexFailure, PendingActions, build_registry
 
@@ -59,6 +61,7 @@ class ChatRequest(Payload):
     voice_token: str | None = Field(default=None, min_length=20, max_length=128)
     workspace_id: str | None = Field(default=None, pattern="^[a-f0-9]{32}$")
     mouse_control: bool = Field(default=False, strict=True)
+    mouse_generation: int | None = Field(default=None, strict=True, ge=0)
     mouse_only: bool = Field(default=False, strict=True)
     reply_to_notice: int | None = Field(default=None, ge=1, le=2**53 - 1, strict=True)
 
@@ -330,6 +333,8 @@ def create_app(settings=None, *, memory=None, transport=None):
         return app.state.mouse_learning.available and native_control_ready()
 
     registry.register(ShowDesktopTool(mouse, native_desktop_ready))
+    app.state.computer = ComputerTask(mouse, native_desktop_ready, planner, transport)
+    registry.register(app.state.computer)
 
     def begin_speaker_output(source):
         if source in ('greeting', 'companion') and (active_sessions or time.monotonic() < app.state.input_active_until):
@@ -525,7 +530,7 @@ def create_app(settings=None, *, memory=None, transport=None):
             'channel': 'desktop-text' if local_text else 'voice-read-only' if body.voice_token else 'phone-text',
             'mouse_control': {'enabled': current_mouse['enabled'], 'available': current_mouse['available'],
                               'this_message_authorized': bool(local_text and body.mouse_control),
-                              'scope': 'one-visual-mouse-action-only', 'keyboard_allowed': False},
+                              'scope': 'bounded-native-tasks' if native_desktop_ready() else 'one-visual-mouse-action-only', 'keyboard_allowed': False},
             'proactive': {'enabled': observation['enabled'], 'available': observation['available'],
                           'phase': observation['phase'], 'cadence': 'new-events-not-fixed-timer',
                           'executes_actions': False},
@@ -894,6 +899,23 @@ def create_app(settings=None, *, memory=None, transport=None):
             return await asyncio.to_thread(app.state.mouse_learning.configure, body.enabled)
         except OSError as error:
             raise HTTPException(409, '鼠标学习设置暂时无法保存。') from error
+
+    @app.get('/api/mouse-learning/records', dependencies=auth)
+    async def mouse_records(request: Request):
+        control_owner(request)
+        if not native_desktop_ready():
+            raise HTTPException(409, '仅 Windows App 可查看本机示范。')
+        return await asyncio.to_thread(app.state.mouse_learning.records)
+
+    @app.delete('/api/mouse-learning/records', dependencies=auth)
+    async def clear_mouse_records(request: Request):
+        control_owner(request)
+        if not native_desktop_ready():
+            raise HTTPException(409, '仅 Windows App 可清除本机示范。')
+        try:
+            return await asyncio.to_thread(app.state.mouse_learning.clear)
+        except (OSError, ValueError) as error:
+            raise HTTPException(409, '无法完全清除示范，请检查训练目录。') from error
 
     def autonomy_view():
         result = app.state.autonomy.status()
@@ -1381,8 +1403,8 @@ def create_app(settings=None, *, memory=None, transport=None):
     @app.post("/api/actions", dependencies=auth)
     async def propose_action(body: ActionRequest):
         require_session(body.session_id)
-        if body.tool == 'desktop_show':
-            raise HTTPException(403, '请通过本机文字对话明确要求显示桌面。')
+        if body.tool in ('desktop_show', 'desktop_task'):
+            raise HTTPException(403, '请通过本机文字对话明确提出电脑任务。')
         try:
             return actions.propose(body.tool, body.arguments, body.session_id)
         except ValueError as error:
@@ -1422,7 +1444,7 @@ def create_app(settings=None, *, memory=None, transport=None):
                         yield event
             else:
                 result = await plugin.execute(arguments)
-                if item['tool'] == 'desktop_show':
+                if 'task_result' in result:
                     outcome = {'task_result': result['task_result']}
                 if item.get('desktop_goal'):
                     try:
@@ -1504,10 +1526,18 @@ def create_app(settings=None, *, memory=None, transport=None):
                 raise HTTPException(409, "电脑工作区已改变，请刷新核对后重新提交；本条指令尚未保存或执行。")
         voice_authorized = body.voice_token is not None
         owner = voice_owner(request)
-        mouse_requested = body.mouse_control and mouse.is_request(body.message)
+        local_text = body.mode == 'chat' and owner == 'desktop' and not voice_authorized and body.reply_to_notice is None
+        steps = parse_goal(body.message) if local_text else ()
+        mouse_requested = body.mouse_control and (mouse.is_request(body.message) or bool(steps))
+        if steps and not body.mouse_control:
+            raise HTTPException(409, '请先开启鼠标控制，再发送电脑任务。')
+        if mouse_requested and PRIVATE.search(body.message):
+            raise HTTPException(409, '密码、支付和身份验证等敏感操作请手动完成。')
         desktop_goal = (body.mode == 'chat' and owner == 'desktop' and not voice_authorized
                         and mouse.is_desktop_goal(body.message))
         native_desktop_goal = desktop_goal and body.mouse_control and native_desktop_ready()
+        if (steps or (desktop_goal and sys.platform == 'win32' and app.state.presentation == 'desktop')) and body.mouse_control and not native_desktop_ready():
+            raise HTTPException(409, 'Windows 原生窗口尚未就绪，未执行电脑任务。')
         if body.mouse_only and not mouse_requested:
             raise HTTPException(422, '请开启鼠标控制，再输入明确指令，例如「回到桌面」或「点击屏幕中的关闭按钮」。')
         if desktop_goal and not body.mouse_control and body.reply_to_notice is None:
@@ -1525,6 +1555,8 @@ def create_app(settings=None, *, memory=None, transport=None):
                 raise HTTPException(422, "鼠标控制会按本轮要求即时读取一张新截图，请移除旧截图。")
             try:
                 mouse_generation = mouse.begin()
+                if body.mouse_generation is not None:
+                    mouse.check(body.mouse_generation)
             except ValueError as error:
                 raise HTTPException(409, str(error)) from error
         if voice_authorized:
@@ -1533,9 +1565,9 @@ def create_app(settings=None, *, memory=None, transport=None):
             if body.mode != "chat" or body.screenshot_id or body.provider not in {None, "auto", "codex"}:
                 raise HTTPException(403, "语音授权仅限 Codex 只读问答，不能执行编程、截图或调用付费 API。")
         learned_button = None
-        if mouse_requested and not native_desktop_goal and native_desktop_ready():
+        if mouse_requested and not steps and not native_desktop_goal and native_desktop_ready():
             learned_button = await asyncio.to_thread(mouse.learning.suggest, body.message)
-        local_mouse_action = native_desktop_goal or learned_button is not None
+        local_mouse_action = native_desktop_goal or learned_button is not None or bool(steps and steps[0].kind != 'vision')
         provider = 'codex' if voice_authorized else settings.chat_source(body.provider)
         if body.mode == "chat" and not local_mouse_action and provider == "api" and not settings.api_key:
             raise HTTPException(409, "API 模式需要 OPENAI_API_KEY；也可选择 Codex 登录问答，无需此密钥。")
@@ -1583,6 +1615,7 @@ def create_app(settings=None, *, memory=None, transport=None):
             completed = False
             mouse_snapshot_id = None
             mouse_pending = False
+            observation_guard = None
             try:
                 if mouse_requested or body.mode == "codex":
                     retrieved = memory.retrieve(body.message, body.session_id)
@@ -1590,19 +1623,25 @@ def create_app(settings=None, *, memory=None, transport=None):
                     recent, retrieved = await asyncio.to_thread(memory.chat_context, body.message, body.session_id)
                 yield sse({"type": "memory", "items": [{"tier": item["tier"], "id": item["id"],
                             "content": item["content"][:160]} for item in retrieved]})
-                if native_desktop_goal:
+                if native_desktop_goal or steps:
                     mouse.check(mouse_generation)
                     if await request.is_disconnected():
                         return
-                    action = actions.propose('desktop_show', {'generation': mouse_generation}, body.session_id)
-                    if automatic:
+                    if steps:
+                        action = actions.propose('desktop_task', {'generation': mouse_generation, 'goal': body.message,
+                                                 'provider': provider}, body.session_id)
+                        yield sse({'type': 'status', 'message': '已授权本轮电脑任务。移动鼠标或按 Esc 可停止。'})
+                    else:
+                        action = actions.propose('desktop_show', {'generation': mouse_generation}, body.session_id)
+                        yield sse({'type': 'status', 'message': '已核实本轮鼠标开关，正在检查 Windows 桌面状态。'})
+                    if automatic and not needs_confirmation(body.message):
                         async with aclosing(automatic_events(action, request)) as stream:
                             async for event in stream:
                                 if event['type'] == 'text':
                                     parts.append(event['text'])
                                 yield sse(event)
                     else:
-                        parts.append('显示桌面已准备好，确认后执行。')
+                        parts.append('电脑任务已准备好，请核对内容后确认。' if steps else '显示桌面已准备好，确认后执行。')
                         yield sse({'type': 'text', 'text': parts[-1]})
                         yield sse({'type': 'action', 'action': action})
                 elif mouse_requested:
@@ -1610,6 +1649,7 @@ def create_app(settings=None, *, memory=None, transport=None):
                     if await request.is_disconnected():
                         return
                     yield sse({"type": "status", "message": "正在读取当前主屏幕，仅规划本轮的一次鼠标操作。"})
+                    observation_guard = mouse.observe_input(mouse_generation)
                     current_snapshot = await asyncio.to_thread(mouse.capture)
                     mouse_snapshot_id = current_snapshot["id"]
                     mouse.check(mouse_generation)
@@ -1625,13 +1665,15 @@ def create_app(settings=None, *, memory=None, transport=None):
                             plan = {'action': 'noop', 'message': '示范按钮目前在主屏幕以外。'}
                     else:
                         try:
-                            plan = await mouse.run_plan(planner.plan(body.message, current_snapshot, provider, transport), mouse_generation)
+                            plan = await mouse.run_plan(planner.plan(body.message, current_snapshot, provider, transport), mouse_generation, observation_guard)
                         except asyncio.CancelledError:
                             mouse.check(mouse_generation)
                             raise
                     mouse.check(mouse_generation)
                     if await request.is_disconnected():
                         return
+                    if observation_guard:
+                        observation_guard.check()
                     if plan['action'] == 'noop' or (desktop_goal and plan['action'] != 'click'):
                         reason = plan['message'] if plan['action'] == 'noop' else '回到桌面需要可确认的单击入口。'
                         parts.append('未执行鼠标操作：' + reason)
@@ -1644,7 +1686,7 @@ def create_app(settings=None, *, memory=None, transport=None):
                         action = actions.propose("desktop_mouse", arguments, body.session_id)
                         if desktop_goal:
                             actions.items[action['id']]['desktop_goal'] = True
-                        if automatic:
+                        if automatic and not needs_confirmation(body.message):
                             async with aclosing(automatic_events(action, request)) as stream:
                                 async for event in stream:
                                     if event["type"] == "text":
@@ -1742,7 +1784,7 @@ def create_app(settings=None, *, memory=None, transport=None):
                         yield sse({"type": "done", "memory": memory.stats()})
                         return
                     tools = [tool for tool in registry.model_tools()
-                             if tool["function"]["name"] not in {"codex_chat", "desktop_mouse", "desktop_show"}]
+                             if tool["function"]["name"] not in {"codex_chat", "desktop_mouse", "desktop_show", "desktop_task"}]
                     if body.reply_to_notice is not None:
                         tools = []
                     if snapshot:
@@ -1789,6 +1831,8 @@ def create_app(settings=None, *, memory=None, transport=None):
             except Exception:
                 yield sse({"type": "error", "message": "连接或处理失败，请检查模型服务网络和配置后重试。"})
             finally:
+                if observation_guard:
+                    observation_guard.close()
                 if mouse_snapshot_id and not mouse_pending:
                     desktop.snapshots.pop(mouse_snapshot_id, None)
                 if not completed:

@@ -16,6 +16,7 @@ from assistant.config import Settings
 from assistant.mouse_learning import WindowsButtons
 from assistant.server import create_app
 from tools.smoke_windows_app import stop_child
+from tools.windows_task_trials import trials
 
 
 def fixture(path):
@@ -33,7 +34,9 @@ def exercise(app, *, native=False):
         session = client.post('/api/sessions').json()['id']
         body = {'session_id': session, 'message': '回到桌面'}
         assert client.post('/api/chat', json=body).status_code == 409
-        assert client.post('/api/mouse-control', json={'enabled': True}).json()['enabled']
+        control = client.post('/api/mouse-control', json={'enabled': True}).json()
+        assert control['enabled']
+        body['mouse_generation'] = control['generation']
 
         def send():
             response = client.post('/api/chat', json={**body, 'mouse_control': True, 'mouse_only': True})
@@ -46,7 +49,12 @@ def exercise(app, *, native=False):
         if native:
             result = next(packet['task_result'] for packet in packets if 'task_result' in packet)
             assert result['state'] == 'verified', result
-            repeated = next(packet['task_result'] for packet in send() if 'task_result' in packet)
+            again = send()
+            repeated = next(packet['task_result'] for packet in again if 'task_result' in packet)
+            checks = [{'grant': True, 'tool': next(r['timing'] for r in stream if r.get('timing', {}).get('stage') == 'tool'),
+                       'result': next(r['task_result'] for r in stream if 'task_result' in r), 'steps': steps}
+                      for stream, steps in ((packets, 1), (again, 0))]
+            print('::notice title=Desktop twice::' + json.dumps(checks, ensure_ascii=False), flush=True)
             assert repeated == {'state': 'verified', 'message': 'Windows 桌面已在前台。'}, repeated
         return packets
 
@@ -88,7 +96,7 @@ def verify_native(directory):
                     timing = next(packet['timing'] for packet in packets if packet.get('timing', {}).get('stage') == 'tool')
                     assert timing['name'] == 'desktop_show' and timing['outcome'] == 'completed', timing
                     return {'native_button_resolved': True, 'native_tool': timing, 'native_result': evidence,
-                            'native_shell_action': 'Shell.Application.ToggleDesktop', 'already_on_desktop_verified': True}
+                            'native_shell_action': 'Shell.Application.MinimizeAll with guarded modal fallback', 'already_on_desktop_verified': True}
             sleep(.05)
         raise RuntimeError('The separate Windows button fixture did not open in the foreground.')
     finally:
@@ -169,8 +177,20 @@ if __name__ == '__main__':
     args = parser.parse_args()
     with TemporaryDirectory(prefix='xiayuluo-win-command-') as temporary:
         directory = Path(temporary)
-        evidence = verify_visual(directory / 'visual')
-        evidence.update(verify_native(directory / 'native'))
+        evidence = verify_native(directory / 'native')
+        evidence.update(verify_visual(directory / 'visual'))
+        app = fixture(directory / 'tasks')
+        try:
+            evidence['tasks'] = trials(app)
+        finally:
+            app.state.memory.close()
+        print('::notice title=Windows command evidence::' + json.dumps(evidence, ensure_ascii=False), flush=True)
+        required = {'打开文件资源管理器', '打开记事本并输入“夏鱼洛 046”', '切换到文件资源管理器',
+                    '打开资源管理器，然后打开记事本，再切换到文件资源管理器', '按下 Alt+Tab',
+                    '点击不存在的测试入口046，然后点击不存在的测试按钮046', 'Esc'}
+        passed = {row['goal'] for row in evidence['tasks'] if row.get('passed')}
+        if required - passed:
+            raise RuntimeError(f'Unverified Windows tasks: {required - passed}')
     result = json.dumps(evidence, ensure_ascii=False)
     args.output.write_text(result + '\n', encoding='utf-8')
     print(result)

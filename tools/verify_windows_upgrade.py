@@ -48,6 +48,19 @@ def verify(old, new, baseline):
         assets = [training / area / 'fixture.bin' for area in AREAS]
         for asset in assets:
             asset.write_bytes(asset.parent.name.encode())
+        preferences = {}
+        if version(baseline) >= (0, 1, 45):
+            preferences = {
+                'desktop-pet.json': {'size': 'small', 'companion': False},
+                'automation.json': {'mode': 'manual'},
+                'mouse-learning.json': {'enabled': False},
+                'voice-input.json': {'device': None, 'sensitivity': 'headset', 'endpoint_ms': 1200},
+            }
+            for name, value in preferences.items():
+                (user_data / name).write_text(json.dumps(value), encoding='utf-8')
+            buttons = training / 'models' / 'mouse-buttons.json'
+            buttons.write_text(json.dumps({'b' * 64: 4}), encoding='utf-8')
+            assets.append(buttons)
         before = [hashlib.sha256(asset.read_bytes()).hexdigest() for asset in assets]
         saved_line = '我想折一条蓝色纸船。' if version(baseline) >= (0, 1, 32) else None
 
@@ -95,6 +108,12 @@ def verify(old, new, baseline):
                     or not set(tiers.items()) <= {(item['tier'], item['content']) for item in items}):
                 raise RuntimeError('A package did not read the original conversation and saved memories.')
             status = client.get(f'{base}/api/status', params={'session_id': session}, headers=headers).raise_for_status().json()
+            if preferences:
+                learned = client.get(base + '/api/mouse-learning', headers=headers).raise_for_status().json()
+                if learned['enabled'] or learned['samples'] != 4 or learned['targets'] != 1:
+                    raise RuntimeError('Legacy mouse learning counters or pause preference changed.')
+                if status['automation']['mode'] != 'manual' or status['mouse_control']['enabled']:
+                    raise RuntimeError('The control policy did not survive the upgrade.')
             if status['memory']['temporary'] != 0:
                 raise RuntimeError('The in-memory context did not reset on process startup.')
             if breeze_settings is not None:
@@ -116,6 +135,9 @@ def verify(old, new, baseline):
             raise RuntimeError('Overinstall left behind an old bundled text-to-speech model file.')
         if old_voice_files and unrecognized.read_text(encoding='utf-8') != 'User file in the app directory.':
             raise RuntimeError('Overinstall modified an unrecognized file during old model cleanup.')
+        for name, value in preferences.items():
+            if json.loads((user_data / name).read_text(encoding='utf-8')) != value:
+                raise RuntimeError(f'Changed settings: {name}')
         if voice_profile.read_bytes() != voice_settings:
             raise RuntimeError('Overinstall modified the old user voice settings.')
         if breeze_settings is not None and breeze_profile.read_bytes() != breeze_settings:
@@ -137,6 +159,7 @@ def verify(old, new, baseline):
         if [hashlib.sha256(asset.read_bytes()).hexdigest() for asset in assets] != before:
             raise RuntimeError('A package modified the training fixtures.')
     return {'baseline': baseline, 'candidate': __version__, 'same_install_directory': True,
+            'retained_preferences': list(preferences), 'legacy_buttons_read': bool(preferences),
             'saved_history_and_memory': 'passed', 'training_sha256': 'passed',
             'companion_history_schema': 'passed', 'companion_history_retained': bool(saved_line),
             'companion_style_schema': 'passed',

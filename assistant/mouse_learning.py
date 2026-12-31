@@ -12,6 +12,8 @@ from tempfile import NamedTemporaryFile
 from threading import Event, RLock, Thread
 import time
 
+from .computer import CONFIRM, PRIVATE
+
 
 @dataclass(frozen=True)
 class Button:
@@ -19,6 +21,8 @@ class Button:
     identity: str
     x: int
     y: int
+    app: str = ''
+    zone: int = 4
 
 
 def requested_label(text):
@@ -91,9 +95,21 @@ class WindowsButtons:
             finally:
                 process_handle.Close()
             window = gui.GetWindowText(foreground)[:256]
+            if PRIVATE.search(window + ' ' + executable + ' ' + label):
+                return None
+            # Refuse standard password edits even if the dialog title is innocuous.
+            edits = []
+            gui.EnumChildWindows(foreground, lambda child, _: edits.append(child) or True, None)
+            if any(gui.GetClassName(child).casefold() == 'edit' and gui.GetWindowLong(child, -16) & 0x20
+                   for child in edits):
+                return None
             identity = (executable, gui.GetClassName(foreground), window, str(control_id), label)
             key = sha256('\0'.join(identity).encode()).hexdigest()
-            return Button(label, key, x, y)
+            a, b, r, d = gui.GetWindowRect(foreground)
+            if not (a <= x < r and b <= y < d):
+                return None
+            zone = ((y-b)*3//(d-b))*3 + (x-a)*3//(r-a)
+            return Button(label, key, x, y, sha256(executable.encode()).hexdigest()[:16], zone)
         except self.errors:
             return None
 
@@ -123,6 +139,10 @@ class WindowsButtons:
         return None
 
     def find(self, label):
+        matches = self.candidates(label)
+        return matches[0] if matches and len(matches) == 1 else None
+
+    def candidates(self, label):
         children = []
         try:
             root = self._target_window()
@@ -141,10 +161,8 @@ class WindowsButtons:
             button = self._button(handle, root, requested=label)
             if button is not None:
                 matches.append(button)
-                if len(matches) > 1:
-                    return None
         try:
-            return matches[0] if matches and self._target_window() == root else None
+            return matches if self._target_window() == root else None
         except self.errors:
             return None
 
@@ -198,7 +216,10 @@ class MouseLearning:
         self.available = (platform or sys.platform) == 'win32'
         self.source_factory = source
         self.lock = RLock()
-        self.enabled = True
+        self.enabled = False
+        self.routes = self.data.with_name('mouse-routes.json')
+        self.details = {}
+        self.last = None
         self.message = ''
         self.counts = {}
         self.loaded = False
@@ -239,6 +260,17 @@ class MouseLearning:
         if len(counts) > 256 or any(not re.fullmatch(r'[a-f0-9]{64}', key)
                                    or type(count) is not int or not 1 <= count <= 10 for key, count in counts.items()):
             raise ValueError('鼠标学习数据格式无效。')
+        routes = self._read(self.routes, 150000) or {}
+        for key, record in routes.items():
+            if (len(routes) > 256 or not re.fullmatch(r'[a-f0-9]{64}', key)
+                    or not isinstance(record, dict) or set(record) != {'app', 'zone', 'after'}
+                    or not isinstance(record['app'], str) or not re.fullmatch('[a-f0-9]{0,16}', record['app'])
+                    or type(record['zone']) is not int or not 0 <= record['zone'] <= 8
+                    or not isinstance(record['after'], dict) or len(record['after']) > 4
+                    or any(not re.fullmatch('[a-f0-9]{64}', prev) or type(num) is not int or not 1 <= num <= 99
+                           for prev, num in record['after'].items())):
+                raise ValueError('鼠标学习步骤格式无效。')
+        self.details = {k: v for k, v in routes.items() if k in counts}
         self.counts = counts
         self.loaded = True
 
@@ -252,10 +284,30 @@ class MouseLearning:
 
     def status(self):
         with self.lock:
-            if self.available and not self.enabled:
+            if self.available:
                 self._load_existing()
             return {'enabled': self.enabled, 'available': self.available, 'active': self.hook_id is not None and not self.stop.is_set(),
-                    'targets': len(self.counts), 'samples': sum(self.counts.values()), 'message': self.message}
+                    'targets': len(self.counts), 'apps': len({d['app'] for d in self.details.values() if d['app']}),
+                    'routes': sum(len(r['after']) for r in self.details.values()), 'samples': sum(self.counts.values()), 'message': self.message}
+
+    def records(self):
+        with self.lock:
+            self._load_existing()
+            return [{'target': key[:8], 'count': count, 'app': self.details.get(key, {}).get('app', '')[:6],
+                     'zone': self.details.get(key, {}).get('zone'),
+                     'after': {k[:8]: n for k, n in self.details.get(key, {}).get('after', {}).items()}}
+                    for key, count in reversed(self.counts.items())]
+
+    def clear(self):
+        with self.lock:
+            self.configure(False)
+            with self.training.locked(timeout=.25):
+                for path in (self.routes, self.data):
+                    if path.is_symlink():
+                        raise ValueError('无法清除链接文件。')
+                    path.unlink(missing_ok=True)
+            self.counts, self.details, self.loaded, self.message = {}, {}, True, ''
+            return self.status()
 
     def sync(self, native_ready):
         if not self.lock.acquire(blocking=False):
@@ -307,6 +359,9 @@ class MouseLearning:
                 button = self.source.observe(point, foreground)
                 if button is not None:
                     self.observe(button)
+                else:
+                    with self.lock:
+                        self.last = None
             except (OSError, ValueError):
                 with self.lock:
                     self.message = '鼠标示范暂未保存，原训练数据已保留。'
@@ -321,23 +376,33 @@ class MouseLearning:
 
     def observe(self, button):
         with self.lock:
-            if not self.enabled or self.stop.is_set() or self.counts.get(button.identity, 0) >= 10:
+            if (not self.enabled or self.stop.is_set() or PRIVATE.search(button.label)
+                    or CONFIRM.search(button.label)):
+                self.last = None
                 return
             with self.training.locked(timeout=.25):
                 self._load()
                 count = self.counts.get(button.identity, 0)
-                if count >= 10:
-                    return
                 updated = dict(self.counts)
                 updated.pop(button.identity, None)
-                updated[button.identity] = count + 1
+                updated[button.identity] = min(10, count + 1)
                 if len(updated) > 256:
                     updated.pop(next(iter(updated)))
+                details = {k: v for k, v in self.details.items() if k in updated}
+                after = dict(details.get(button.identity, {}).get('after', {}))
+                now = time.monotonic()
+                if self.last and now - self.last[1] < 15 and self.last[0] in updated and self.last[0] != button.identity:
+                    prev = self.last[0]
+                    after[prev] = min(99, after.get(prev, 0) + 1)
+                    after = dict(sorted(after.items(), key=lambda pair: -pair[1])[:4])
+                details[button.identity] = {'app': button.app, 'zone': button.zone, 'after': after}
+                _write(self.routes, details)
                 _write(self.data, updated)
+                self.details, self.last = details, (button.identity, now)
                 self.counts = updated
                 self.message = ''
 
-    def suggest(self, text):
+    def suggest(self, text, *, previous=None):
         label = requested_label(text)
         with self.lock:
             source = self.source
@@ -347,13 +412,29 @@ class MouseLearning:
             if not self.counts:
                 return None
         try:
-            button = source.find(label)
+            if PRIVATE.search(label) or CONFIRM.search(label):
+                return None
+            if hasattr(source, 'candidates'):
+                matches = source.candidates(label) or []
+            else:
+                button = source.find(label)
+                matches = [button] if button else []
         except (OSError, ValueError):
             return None
         with self.lock:
-            return button if button and self.enabled and not self.stop.is_set() and button.identity in self.counts else None
+            if not self.enabled or self.stop.is_set():
+                return None
+            trained = [b for b in matches if b.identity in self.counts]
+            if len(matches) == 1:
+                return trained[0] if trained else None
+            # Only repeated, unambiguous sequences may resolve a duplicate label.
+            predicted = [b for b in trained if (meta := self.details.get(b.identity))
+                         and (meta['app'], meta['zone']) == (b.app, b.zone)
+                         and meta['after'].get(previous, 0) >= 2]
+            return predicted[0] if len(predicted) == 1 else None
 
     def _stop_locked(self):
+        self.last = None
         self.stop.set()
         if self.hook_id is not None:
             self.source.quit(self.hook_id)

@@ -42,6 +42,9 @@ def test_mouse_demonstrations_are_local_persisted_and_pause_across_restart(tmp_p
         learning.sync(False)
         assert not learning.status()['active'] and not training.root.exists()
         learning.sync(True)
+        assert not learning.status()['active'] and not learning.enabled
+        learning.configure(True)
+        learning.sync(True)
         assert source.started.wait(2) and learning.status()['active']
         assert learning.suggest('点击屏幕上的设置按钮') is None
         source.events.put(((30, 40), 7))

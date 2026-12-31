@@ -221,7 +221,10 @@
         </div>
         <div id="mouse-learning-card" class="settings-card preference-card" hidden>
           <div><h2>鼠标示范学习</h2><p id="mouse-learning-status" role="status" aria-live="polite">正在读取本机学习状态…</p>
-          <details class="settings-details"><summary>学习范围与使用方式</summary><p>打开夏鱼洛后，本机学习你点击的标准 Windows 按钮。训练目录只保存按钮指纹和次数。让目标窗口留在桌宠旁边，开启聊天栏鼠标控制，再发送「点击设置」这样的文字指令。这里随时可以暂停学习。</p></details></div>
+          <button type="button" id="mouse-records-show" class="text-button">查看 / 收起记录</button>
+          <button type="button" id="mouse-records-clear" class="text-button danger">暂停并清除</button>
+          <pre id="mouse-records" hidden></pre>
+          <details class="settings-details"><summary>学习范围与使用方式</summary><p>开启后在本机学习物理左键点击的标准 Windows 按钮，保存匿名应用和按钮编号、窗口九宫格位置、计数和相邻顺序。不会记录键盘、窗口标题或录像。会过滤已知敏感控件，处理隐私信息前请暂停。明确提出连续点击要求时，重复示范的顺序可帮助区分同名目标。学习不授予操作权限。</p></details></div>
           <label class="switch"><input id="mouse-learning-enabled" type="checkbox" role="switch" aria-label="鼠标示范学习" disabled><span aria-hidden="true"></span></label>
         </div>
         <div id="visual-loop-card" class="settings-card local-controls" hidden>

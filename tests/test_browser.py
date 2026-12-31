@@ -1595,3 +1595,32 @@ def test_browser_startup_greeting_retries_pending_without_creating_history_or_do
     playwright_api.expect(page.locator('#room-proactive-status')).to_have_text('已关闭')
     playwright_api.expect(page.locator('.startup-greeting')).to_have_count(1)
     assert proactive_changes == [False]
+
+
+def test_room_chat_desktop_goal_preserves_active_grant_without_visual_fallback(room_page, browser_app):
+    page = room_page
+    _, app = browser_app
+    app.state.presentation, app.state.native_window_open = 'desktop', True
+    app.state.mouse_learning.available = True
+    calls = []
+
+    def native():
+        calls.append('desktop_show')
+        return {'message': 'Windows 桌面已在前台。', 'state': 'verified'}
+
+    app.state.desktop.show_windows_desktop = native
+    page.keyboard.press('Control+j')
+    page.locator('#command-mode').select_option('mouse')
+    page.locator('#command-mouse-control').click()
+    playwright_api.expect(page.locator('#command-send')).to_be_enabled()
+    page.locator('#command-mode').select_option('chat')
+    page.locator('#command-prompt').fill('回到桌面')
+    with page.expect_request('**/api/chat') as pending:
+        page.locator('#command-send').click()
+    body = pending.value.post_data_json
+    assert body['mouse_control'] and body['mouse_generation'] == app.state.mouse_control.generation
+    playwright_api.expect(page.locator('#room-command-state')).to_have_text('待确认')
+    page.locator('#room-command-history').click()
+    page.locator('#approve-action').click()
+    playwright_api.expect(page.locator('#messages')).to_contain_text('Windows 桌面已在前台')
+    assert calls == ['desktop_show'] and not app.state.model_requests and not app.state.desktop.snapshots

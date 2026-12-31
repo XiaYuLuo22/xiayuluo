@@ -176,14 +176,33 @@ class Desktop:
         import pythoncom
         from win32com.client import Dispatch
 
+        import win32gui
+        import win32process
+
         pythoncom.CoInitialize()
         try:
-            Dispatch('Shell.Application').ToggleDesktop()
+            shell = Dispatch('Shell.Application')
+            # MinimizeAll never restores an existing Show Desktop session. A taskbar,
+            # pet or transient overlay can own the foreground even on an empty desktop.
+            if self.wait_for_windows_desktop(timeout=0):
+                return {'message': 'Windows 桌面已在前台。', 'state': 'verified'}
+            shell.MinimizeAll()
+            visible = self.wait_for_windows_desktop(timeout=.8)
+            if not visible:
+                # A modal dialog can refuse minimization. Only toggle when an actual
+                # external app still obstructs the desktop, never on shell/unknown focus.
+                hwnd = win32gui.GetForegroundWindow()
+                if (hwnd and win32gui.IsWindowVisible(hwnd) and not win32gui.IsIconic(hwnd)
+                        and win32gui.GetClassName(hwnd) not in ('Progman', 'WorkerW', 'Shell_TrayWnd', 'Shell_SecondaryTrayWnd')
+                        and win32process.GetWindowThreadProcessId(hwnd)[1] != os.getpid()
+                        and not self.wait_for_windows_desktop(timeout=0)
+                        and hwnd == win32gui.GetForegroundWindow()):
+                    shell.ToggleDesktop()
+                visible = self.wait_for_windows_desktop(timeout=1.5)
         except pythoncom.com_error as error:
             raise ValueError('Windows 无法执行显示桌面，请检查资源管理器是否正在运行。') from error
         finally:
             pythoncom.CoUninitialize()
-        visible = self.wait_for_windows_desktop(timeout=1.5)
         return {'state': 'verified' if visible else 'unverified',
                 'message': 'Windows 已确认桌面在前台。' if visible else '已请求显示桌面，Windows 前台状态未确认。'}
 
