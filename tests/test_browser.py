@@ -1624,3 +1624,29 @@ def test_room_chat_desktop_goal_preserves_active_grant_without_visual_fallback(r
     page.locator('#approve-action').click()
     playwright_api.expect(page.locator('#messages')).to_contain_text('Windows 桌面已在前台')
     assert calls == ['desktop_show'] and not app.state.model_requests and not app.state.desktop.snapshots
+
+
+def test_confirmation_card_waits_for_chat_refresh(page, browser_app):
+    _, app = browser_app
+    page.locator('#mode-toggle').click()
+    page.locator('#prompt').fill('检查共享工作区')
+    pending = []
+
+    def delay_refresh(route):
+        if route.request.method == 'GET':
+            pending.append(route)
+        else:
+            route.continue_()
+
+    page.route('**/api/sessions', delay_refresh)
+    with page.expect_request(lambda r: r.url.endswith('/api/sessions') and r.method == 'GET'):
+        page.locator('#send').click()
+    card = page.locator('.action-card button')
+    playwright_api.expect(card).to_be_disabled()
+    page.locator('#session-search').fill('用户已经接管输入')
+    for route in pending:
+        route.continue_()
+    playwright_api.expect(card).to_be_enabled()
+    playwright_api.expect(page.locator('#session-search')).to_be_focused()
+    card.click()
+    playwright_api.expect(page.locator('#action-details')).to_contain_text(app.state.codex.workspace_status()['id'])

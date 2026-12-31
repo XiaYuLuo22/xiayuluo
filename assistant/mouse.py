@@ -292,7 +292,16 @@ class ShowDesktopTool:
                 ready, reason = self.available()
                 if not ready:
                     raise ValueError(reason)
-                return self.mouse.desktop.show_windows_desktop()
+                try:
+                    watch = self.mouse.observe_input(arguments.generation)
+                    if watch is None:
+                        return self.mouse.desktop.show_windows_desktop()
+                    try:
+                        return self.mouse.desktop.show_windows_desktop(check=watch.check)
+                    finally:
+                        watch.close()
+                except Paused as error:
+                    return {'message': str(error), 'state': 'paused'}
         result = await asyncio.to_thread(show)
         return {'message': result['message'], 'task_result': result}
 

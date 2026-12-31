@@ -168,7 +168,7 @@ class Desktop:
                 return False
             time.sleep(0.05)
 
-    def show_windows_desktop(self):
+    def show_windows_desktop(self, check=None):
         if sys.platform != 'win32':
             raise ValueError('显示桌面仅在 Windows 原生 App 可用。')
         if self.wait_for_windows_desktop(timeout=0):
@@ -186,6 +186,8 @@ class Desktop:
             # pet or transient overlay can own the foreground even on an empty desktop.
             if self.wait_for_windows_desktop(timeout=0):
                 return {'message': 'Windows 桌面已在前台。', 'state': 'verified'}
+            if check:
+                check()
             shell.MinimizeAll()
             visible = self.wait_for_windows_desktop(timeout=.8)
             if not visible:
@@ -197,6 +199,8 @@ class Desktop:
                         and win32process.GetWindowThreadProcessId(hwnd)[1] != os.getpid()
                         and not self.wait_for_windows_desktop(timeout=0)
                         and hwnd == win32gui.GetForegroundWindow()):
+                    if check:
+                        check()
                     shell.ToggleDesktop()
                 visible = self.wait_for_windows_desktop(timeout=1.5)
         except pythoncom.com_error as error:

@@ -982,6 +982,10 @@ function setBusy(busy) {
   renderCommandControls();
   renderMouseControl();
   document.querySelectorAll('.copy-message').forEach((node) => { node.disabled = busy; });
+  if (!busy) document.querySelectorAll('.action-card button[data-waiting-for-stream]').forEach(button => {
+    delete button.dataset.waitingForStream;
+    button.disabled = false;
+  });
 }
 function scrollChat() { const box = $('#chat-scroll'); box.scrollTop = box.scrollHeight; }
 function renderAssistant(body, text) {
@@ -1417,6 +1421,10 @@ function actionSummary(action) {
 function addActionCard(holder, action) {
   const card = el('div', 'action-card'); card.append(el('strong', '', `${action.title} · 等待你的确认`), el('p', '', actionSummary(action)));
   const button = el('button', 'primary-button', '查看并确认'); button.addEventListener('click', guarded(() => showAction(action, button)));
+  if (state.busy) {
+    button.disabled = true;
+    button.dataset.waitingForStream = 'true';
+  }
   card.append(button); holder.append(card); scrollChat();
 }
 async function showAction(action, button = null) {

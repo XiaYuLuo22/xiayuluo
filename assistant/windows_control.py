@@ -269,7 +269,7 @@ class WindowsSession:
     def perform(self, step):
         kind, value = step.kind, step.value
         if kind == 'desktop':
-            result = self.mouse.desktop.show_windows_desktop()
+            result = self.mouse.desktop.show_windows_desktop(check=self.check)
             return None if result['state'] == 'verified' else result['message']
         if kind in ('drive', 'notepad', 'explorer', 'settings', 'page'):
             return self.open_app(kind, value)
