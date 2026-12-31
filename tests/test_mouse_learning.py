@@ -74,3 +74,19 @@ def test_mouse_demonstrations_are_local_persisted_and_pause_across_restart(tmp_p
         assert json.loads(fresh.data.read_text(encoding='utf-8')) == {source.button.identity: 1}
     finally:
         fresh.close()
+
+
+def test_packaged_learning_probe_requires_consent_and_keeps_control_disabled(client_factory, tmp_path):
+    from tools.smoke_windows_pet import verify_mouse_learning
+
+    client, requests = client_factory()
+    state = client.app.state
+    training = TrainingStorage(tmp_path / 'training', location_file=tmp_path / 'location.json')
+    source = DemonstratedButtons()
+    state.mouse_learning = MouseLearning(tmp_path, training, platform='win32', source=lambda: source)
+    state.presentation, state.native_window_open = 'desktop', True
+    assert verify_mouse_learning(client) == {'off_by_default': True, 'started': True, 'paused': True,
+                                             'execution_off': True}
+    assert not requests and source.started.is_set()
+    assert not state.mouse_control.status()['enabled']
+    assert not MouseLearning(tmp_path, training, platform='win32').enabled

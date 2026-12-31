@@ -247,6 +247,14 @@ def wait_for_companion(client, expected):
 
 def verify_mouse_learning(client):
     path = '/api/mouse-learning'
+    initial = client.get(path).raise_for_status().json()
+    if not initial['available'] or initial['enabled'] or initial['active']:
+        raise RuntimeError(f'Fresh installs must wait for permission before observing: {initial}')
+    if client.get(path + '/records').raise_for_status().json():
+        raise RuntimeError('The isolated test profile unexpectedly contains demonstrations.')
+    opted_in = client.post(path, json={'enabled': True}).raise_for_status().json()
+    if not opted_in['enabled']:
+        raise RuntimeError('Explicit consent did not enable learning.')
     deadline = time.monotonic() + 8
     while time.monotonic() < deadline:
         status = client.get(path).raise_for_status().json()
@@ -254,7 +262,9 @@ def verify_mouse_learning(client):
             paused = client.post(path, json={'enabled': False}).raise_for_status().json()
             if paused['enabled'] or paused['active']:
                 raise RuntimeError(f'The Windows mouse observer did not pause: {paused}')
-            return {'started': True, 'paused': True}
+            if client.get('/api/status').raise_for_status().json()['mouse_control']['enabled']:
+                raise RuntimeError('Mouse learning must not enable desktop execution.')
+            return {'off_by_default': True, 'started': True, 'paused': True, 'execution_off': True}
         if status['message']:
             raise RuntimeError(f'The installed mouse observer did not start: {status}')
         time.sleep(.15)
