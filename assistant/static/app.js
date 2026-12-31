@@ -1355,9 +1355,11 @@ async function consumeStream(path, body, target, started = performance.now(), co
   } finally {
     debug.end(outcome);
     if (reader) await reader.cancel().catch(() => {});
-    setBusy(false); state.controller = null;
     await refreshSessions().catch(() => {}); await refreshStatus().catch(() => {}); scrollChat();
-    if (state.view === 'chat' && !document.querySelector('dialog[open]')) $('#prompt').focus();
+    setBusy(false); state.controller = null;
+    // Never steal focus from search or a control the user just took over.
+    if (state.view === 'chat' && document.activeElement === document.body &&
+        !document.querySelector('dialog[open]') && !taskResult) $('#prompt').focus();
   }
   return accepted;
 }
